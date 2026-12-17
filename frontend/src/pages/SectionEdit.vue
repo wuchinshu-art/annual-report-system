@@ -15,7 +15,7 @@ import Badge from '../components/Badge.vue'
 
 const props = defineProps<{ id: string }>()
 const sec = ref<any>(null), versions = ref<any[]>([]), approvals = ref<any[]>([]), users = ref<any[]>([])
-const msg = ref(''), dirty = ref(false), note = ref(''), extraTo = ref('')
+const msg = ref(''), dirty = ref(false), note = ref(''), extraTo = ref(''), route = ref<{ steps: { account: string; name: string }[]; error: string | null } | null>(null)
 // 範本的「填寫說明」「表格標題」段落樣式，匯出 Word 時對應同名樣式
 const StyledParagraph = Paragraph.extend({
   addAttributes: () => ({ style: { default: null, parseHTML: el => el.getAttribute('data-style'), renderHTML: a => a.style ? { 'data-style': a.style } : {} } }),
@@ -41,6 +41,7 @@ async function load() {
   editor.value?.setEditable(editable.value)
   ;[versions.value, approvals.value] = await Promise.all([api(`/sections/${props.id}/versions`), api(`/sections/${props.id}/approvals`)])
   if (sec.value.can.approve && !users.value.length) users.value = await api('/users')
+  route.value = sec.value.can.submit ? await api(`/sections/${props.id}/route`) : null
   dirty.value = false
 }
 async function act(path: string, body: any = {}, ok = '') {
@@ -111,7 +112,7 @@ load()
           <span v-if="sec.approval.proxy_for" class="text-amber-700">（你代理 {{ sec.approval.proxy_for }} 簽核）</span></p>
         <textarea v-model="note" class="input" rows="2" :placeholder="sec.can.approve ? '簽核意見（退回時必填）' : '說明（選填）'"></textarea>
         <div class="flex flex-wrap items-center gap-2">
-          <button v-if="sec.can.submit" class="btn" @click="act('submit', {}, '已送審')">送審</button>
+          <button v-if="sec.can.submit" class="btn" :disabled="!!route?.error" @click="act('submit', {}, '已送審')">送審</button>
           <template v-if="sec.can.approve">
             <button class="btn" @click="act('approve', {}, '已核可')">核可</button>
             <button class="btn-danger" @click="act('return', {}, '已退回撰稿人')">退回</button>
@@ -122,7 +123,9 @@ load()
           <button v-if="sec.can.withdraw" class="btn-ghost" @click="act('withdraw', {}, '已抽回')">抽回</button>
           <button v-if="sec.can.reopen" class="btn-ghost" @click="act('reopen', {}, '已重新開放修改')">重新開放修改</button>
         </div>
-        <p v-if="sec.can.submit" class="text-xs text-slate-500">送審路線：審稿人 → 專案經理；送審後不能修改，直到核可後重新開放、被退回或抽回。</p>
+        <p v-if="route" class="text-xs" :class="route.error ? 'text-red-600' : 'text-slate-500'">
+          <template v-if="route.error">無法送審：{{ route.error }}</template>
+          <template v-else>送審後依序由 {{ route.steps.map(s => s.name).join(' → ') }} 簽核；送審中不能修改，直到核可後重新開放、被退回或抽回。</template></p>
       </div>
       <p v-if="msg" class="text-sm text-slate-600">{{ msg }}</p>
       <div class="card"><EditorContent :editor="editor" /></div>

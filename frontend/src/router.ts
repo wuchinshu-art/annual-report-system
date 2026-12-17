@@ -13,6 +13,7 @@ export const router = createRouter({
     { path: '/account/password', component: () => import('./pages/ChangePassword.vue') },
     { path: '/admin/users', component: () => import('./pages/AdminUsers.vue'), meta: { admin: true } },
     { path: '/admin/templates', component: () => import('./pages/AdminTemplates.vue'), meta: { admin: true } },
+    { path: '/admin/flows', component: () => import('./pages/AdminFlows.vue'), meta: { admin: true } },
     { path: '/admin/audit', component: () => import('./pages/AdminAudit.vue'), meta: { admin: true } },
   ],
 })

@@ -23,6 +23,7 @@ const logout = async () => { await auth.logout(); router.push('/login') }
       <template v-if="auth.isAdmin">
         <RouterLink to="/admin/users" class="hover:underline">帳號管理</RouterLink>
         <RouterLink to="/admin/templates" class="hover:underline">範本</RouterLink>
+        <RouterLink to="/admin/flows" class="hover:underline">簽核路線</RouterLink>
         <RouterLink to="/admin/audit" class="hover:underline">稽核</RouterLink>
       </template>
       <span class="ml-auto text-slate-500">{{ auth.me.name }}（{{ auth.me.roles.map(r => r === 'pm' ? '專案經理' : r).join('、') || '一般使用者' }}）</span>

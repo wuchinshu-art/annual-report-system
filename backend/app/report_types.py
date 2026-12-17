@@ -123,5 +123,6 @@ def delete_type(code: str, u=Depends(current_user)):
         t = _get(cx, code)
         if t['templates'] or t['reports']:
             raise err(409, 'in_use', f'「{t["name"]}」已有 {t["templates"]} 份範本、{t["reports"]} 本報告，只能停用不能刪除')
+        cx.execute('delete from flow_def where report_type=?', (code,))      # 該類型的簽核路線一併刪除
         cx.execute('delete from report_type where code=?', (code,))
         log(cx, u['account'], 'report_type_delete', 'report_type', None, {'code': code, 'name': t['name']})

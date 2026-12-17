@@ -70,6 +70,23 @@ def _result(cx, sid):
     return s
 
 
+@r.get('/sections/{sid}/route')
+def route(sid: int, u=Depends(current_user)):
+    """送審前預覽：依目前的審稿人與簽核路線，這一節送審後會經過哪些人。"""
+    cx = connect()
+    try:
+        rep, s = _section(cx, u, sid)
+        need(can(u, 'section.submit', rep, s), '只有撰稿人或專案經理可以送審草稿')
+        try:
+            steps = _route(cx, rep, s, u['account'])
+        except Exception as e:                       # 路線有問題時回說明，不擋畫面
+            return {'steps': [], 'error': getattr(e, 'detail', {}).get('message', str(e))}
+        names = {x['account']: x['name'] for x in rows(cx, f'select account, name from app_user where account in ({",".join("?" * len(steps))})', *steps)}
+        return {'steps': [{'account': a, 'name': names.get(a, a)} for a in steps], 'error': None}
+    finally:
+        cx.close()
+
+
 @r.post('/sections/{sid}/submit')
 def submit(sid: int, b: Note, request: Request, u=Depends(current_user)):
     with tx() as cx:

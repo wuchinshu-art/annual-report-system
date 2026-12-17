@@ -8,7 +8,7 @@
 - **由去年年報產生範本**：上傳去年已完成的年報（PDF 或 Word），自動讀出章、節、小標與表格表頭，轉成範本並匯入。詳見下方〈由去年年報產生範本〉。
 - **角色**：`admin` 管理全系統；`pm`（專案經理）建立報告，只看得到、只管得到自己的報告。被指派的撰稿人只看得到自己那幾節。
 - **帳號管理（只有 admin）**：只有 admin 建立的帳號能登入；帳號可用 AD 密碼或系統本機密碼，本機密碼第一次登入必須修改，連續輸錯會鎖定。詳見下方〈帳號管理〉。
-- **admin**：帳號管理（建立帳號、設定／重設密碼、角色、部門／主管手動維護、停用）、範本（匯入、停用、看結構）、所有報告（看結構與進度、更換專案經理、刪除）、稽核紀錄。admin 預設**不看章節內容、不匯出**（照規劃文件：未公開年報內容只給專案經理與撰稿人）。
+- **admin**：帳號管理（建立帳號、設定／重設密碼、角色、部門／主管手動維護、停用）、範本（匯入、停用、看結構）、所有報告（看結構與進度、更換專案經理、刪除）、簽核路線、稽核紀錄。admin 預設**不看章節內容、不匯出**（照規劃文件：未公開年報內容只給專案經理與撰稿人）。
 - **專案經理**：用範本建立報告（每種報告每年一本）、改截止日、指派各節的部門、撰稿人、截止日、編輯內容、匯出 Word 草稿。
 - **章節編輯**：TipTap 編輯器（標題、清單、表格、粗斜底線），每次儲存產生一個不可修改的版本，版本不符回 409，內容沒變不產生新版本；每 5 分鐘有變更才自動存一次。
 - **章節簽核與編輯鎖**：撰稿人送審 → 審稿人 → 專案經理逐關核可，可退回、加簽、抽回，請假時由代理人簽；同一節同時只有一個人能編輯。左上「待簽」列出輪到你的章節。詳見下方〈章節簽核與編輯鎖〉。
@@ -18,7 +18,7 @@
 
 ## 還沒做（照開發計畫順序）
 
-差異比對與還原、簽核路線的管理畫面（目前要直接寫 `flow_def` 資料表）、上傳財報 Word 的節、附件與圖片、整本核定與定版、修訂版、催簽信、每晚 AD 同步、每日備份腳本。
+差異比對與還原、上傳財報 Word 的節、附件與圖片、整本核定與定版、修訂版、催簽信、每晚 AD 同步、每日備份腳本。
 
 ## 一鍵啟動
 
@@ -87,12 +87,15 @@ API：`GET /api/report-types`（admin 看到全部，其他人只有啟用中的
 
 **代理人**：上方「代理人」頁可以設定請假期間（含起訖兩天）由誰代簽，admin 可以替別人設定。代理期間，代理人的「待簽」會出現被代理人的待簽章節（標示「代理 ○○」）；簽核紀錄記下實際簽核人與被代理人。代理只限簽核，不能編輯被代理人負責的節。
 
-**自訂簽核路線**（目前沒有畫面，由 admin 直接寫資料庫）：`flow_def` 表中 `scope='section'` 的列，依「報告類型＋部門」找，找不到再用「報告類型＋不分部門（`dept_code` 為 null）」。`steps` 是帳號清單，可以用 `$reviewer`（該節審稿人）與 `$owner`（專案經理）代稱，例如：
+**簽核路線**（admin：上方「簽核路線」頁）：送審時依序找「報告類型＋該節部門」的路線 →「報告類型＋所有部門」的路線 → 系統預設（該節審稿人 → 專案經理）。每條路線是依序的關卡，關卡可以是固定的人，或「該節審稿人」「專案經理」（依每一節、每本報告的指派自動帶入）。例如股東會年報的財會部各節設成「該節審稿人 → 財務長 → 專案經理」，其他部門維持預設。
 
-```sql
-insert into flow_def(report_type, scope, dept_code, steps)
-values ('agm', 'section', '財務部', '["$reviewer", "cfo", "$owner"]');
-```
+- 頁面可以新增、修改（調整順序、加減關卡）、刪除路線；沒有設定的類型或部門會顯示目前套用的系統預設。
+- 檢查：報告類型要存在、固定的人要是啟用中的帳號、相鄰兩關不能同一人、1–10 關；同一類型＋部門只能有一條。之後被停用的帳號會在清單標出「不存在或已停用」，送審那一節會被擋下並提示。
+- 改路線只影響之後的送審，已送審的照送審當時的關卡走完。刪除報告類型時，它的路線一併刪除。
+- 撰稿人在章節頁送審前會看到「送審後依序由 ○○ → ○○ 簽核」；路線有問題時送審按鈕停用並顯示原因。
+- 新增、修改、刪除都寫入稽核（`flow_create`、`flow_update`、`flow_delete`，修改會記下原本的關卡）。
+
+資料存在 `flow_def` 表（`scope='section'`，`steps` 為 JSON 陣列，代稱 `$reviewer`、`$owner`）。
 
 | 方法 | 路徑 | 誰可以 | 說明 |
 |---|---|---|---|
@@ -101,6 +104,9 @@ values ('agm', 'section', '財務部', '["$reviewer", "cfo", "$owner"]');
 | POST | `/api/sections/{id}/approve`、`/return`、`/extra` | 目前這一關的人或其代理人 | `{"comment"}`；退回必填意見；加簽另帶 `{"account"}` |
 | POST | `/api/sections/{id}/withdraw`、`/reopen` | 送審人或專案經理；重新開放限專案經理 | |
 | GET | `/api/sections/{id}/approvals` | 看得到內容的人 | 簽核紀錄 |
+| GET | `/api/sections/{id}/route` | 撰稿人、專案經理 | 送審前預覽會經過哪些人；有問題時 `error` 說明原因 |
+| GET / POST | `/api/flows` | admin | 列出（含可選部門、代稱、系統預設）／新增 `{"report_type","dept_code","steps"}` |
+| PUT / DELETE | `/api/flows/{id}` | admin | 修改／刪除路線 |
 | GET | `/api/inbox` | 登入者 | `todo` 待我簽（含代理）、`submitted` 我送審中的 |
 | GET / POST / DELETE | `/api/proxies`、`/api/proxies/{id}` | 本人；admin 可設定或刪除任何人的 | `{"proxy_account","start_date","end_date","account"?}` |
 
@@ -323,7 +329,7 @@ python -m scripts.seed_test_data --approvals                         # 另外在
 cd backend && pytest
 ```
 
-涵蓋：範本解析（章節、表格、合併儲存格）、登入與角色、專案經理只看到自己的報告、admin 不能看內容與匯出、指派後撰稿人只能編自己的節、版本衝突與重複內容、admin 換專案經理與刪除、觸發器擋下版本與稽核的修改刪除、Word 匯出的標題與表格數；帳號管理（`tests/test_accounts.py`：未建立的帳號不能登入、只有 admin 能管帳號、本機密碼與強制改密碼、鎖定與重設、重設後登出、停用）；年報轉範本（`tests/test_convert.py`：Word 年報有／沒有標題樣式、不抄去年內容、表頭與財務表列名、左右欄表格、PDF 目錄換行條目、橫式文字轉正、多層表頭、頁碼註記、API 權限與檔案檢查）；快取標頭、migration 前備份、轉換限制（`tests/test_limits.py`：上傳大小、PDF 頁數、Word 解壓大小與壞檔、逾時、同時只轉一份）；測試資料腳本（`tests/test_seed.py`：空資料庫建出兩本報告、每節有撰稿人且已填、重跑不重複、系統密碼的撰稿人不被代登入、審稿人不是撰稿人、簽核示範的各節狀態與待簽、重跑不重複送審）；章節簽核與編輯鎖（`tests/test_approvals.py`：送審到核可、退回要寫原因、抽回、重新開放、加簽、代理人與代理期間、跳過送審人自己、自訂路線、編輯鎖互斥／強制解除／逾時、刪除報告一併清除簽核）；報告類型（`tests/test_report_types.py`：只有 admin 能管、代碼檢查、新類型用於範本與報告、改名、停用、刪除限制、舊資料庫升級後資料與外鍵完整）。設定 `SAMPLE_REPORT_PDF=年報.pdf` 會多跑一次真實 PDF。
+涵蓋：範本解析（章節、表格、合併儲存格）、登入與角色、專案經理只看到自己的報告、admin 不能看內容與匯出、指派後撰稿人只能編自己的節、版本衝突與重複內容、admin 換專案經理與刪除、觸發器擋下版本與稽核的修改刪除、Word 匯出的標題與表格數；帳號管理（`tests/test_accounts.py`：未建立的帳號不能登入、只有 admin 能管帳號、本機密碼與強制改密碼、鎖定與重設、重設後登出、停用）；年報轉範本（`tests/test_convert.py`：Word 年報有／沒有標題樣式、不抄去年內容、表頭與財務表列名、左右欄表格、PDF 目錄換行條目、橫式文字轉正、多層表頭、頁碼註記、API 權限與檔案檢查）；快取標頭、migration 前備份、轉換限制（`tests/test_limits.py`：上傳大小、PDF 頁數、Word 解壓大小與壞檔、逾時、同時只轉一份）；測試資料腳本（`tests/test_seed.py`：空資料庫建出兩本報告、每節有撰稿人且已填、重跑不重複、系統密碼的撰稿人不被代登入、審稿人不是撰稿人、簽核示範的各節狀態與待簽、重跑不重複送審）；章節簽核與編輯鎖（`tests/test_approvals.py`：送審到核可、退回要寫原因、抽回、重新開放、加簽、代理人與代理期間、跳過送審人自己、自訂路線、編輯鎖互斥／強制解除／逾時、刪除報告一併清除簽核）；簽核路線管理（`tests/test_flows.py`：只有 admin、欄位檢查與重複、部門路線優先於類型預設、送審前預覽、改路線不影響已送審、停用帳號的警示、刪除類型一併刪除路線）；報告類型（`tests/test_report_types.py`：只有 admin 能管、代碼檢查、新類型用於範本與報告、改名、停用、刪除限制、舊資料庫升級後資料與外鍵完整）。設定 `SAMPLE_REPORT_PDF=年報.pdf` 會多跑一次真實 PDF。
 
 ## 部署
 
@@ -337,7 +343,7 @@ cd backend && pytest
 ```
 backend/app/   main.py config.py db.py schema.sql auth.py passwords.py perm.py audit.py errors.py
                users.py report_types.py templates.py template_import.py template_build.py report_convert.py
-               reports.py flow.py approvals.py export_docx.py
+               reports.py flow.py approvals.py flows.py export_docx.py
 backend/migrations/   002_local_password.sql 003_report_type.sql 004_approval_note.sql
 backend/scripts/import_template.py build_templates.py convert_report.py seed_test_data.py   backend/tests/
 frontend/src/  api.ts store.ts router.ts App.vue pages/ components/
