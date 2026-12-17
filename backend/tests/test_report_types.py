@@ -66,6 +66,8 @@ def test_migration_keeps_existing_data(tmp_path, monkeypatch):
     db.migrate()
     cx = sqlite3.connect(path)
     assert cx.execute('pragma user_version').fetchone()[0] >= 3
+    backups = list((tmp_path / 'backups').glob('old-v2-*.db'))                # 升級前自動備份
+    assert len(backups) == 1 and sqlite3.connect(backups[0]).execute('pragma user_version').fetchone()[0] == 2
     assert cx.execute('select report_type, name from template').fetchall() == [('esg', '永續')]
     assert cx.execute('select title, template_id from report').fetchall() == [('2026 永續', 1)]
     assert cx.execute('select count(*) from chapter where report_id=1').fetchone()[0] == 1

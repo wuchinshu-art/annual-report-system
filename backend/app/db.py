@@ -21,10 +21,27 @@ def connect():
     return cx
 
 
+def backup(cx, tag):
+    """用 SQLite 線上備份 API 複製一份資料庫到 DB 旁的 backups/，只留最新 BACKUP_KEEP 份。"""
+    d = config.DB_PATH.parent / 'backups'
+    d.mkdir(parents=True, exist_ok=True)
+    dest = d / f'{config.DB_PATH.stem}-{tag}-{datetime.now().strftime("%Y%m%d-%H%M%S")}.db'
+    out = sqlite3.connect(dest)
+    try:
+        cx.backup(out)
+    finally:
+        out.close()
+    for old in sorted(d.glob(f'{config.DB_PATH.stem}-*.db'), key=lambda p: p.stat().st_mtime)[:-max(config.BACKUP_KEEP, 1)]:
+        old.unlink()
+    return dest
+
+
 def migrate():
     cx = connect()
     v = cx.execute('pragma user_version').fetchone()[0]
     steps = [SCHEMA] + sorted(MIGRATIONS.glob('[0-9][0-9][0-9]_*.sql')) if MIGRATIONS.exists() else [SCHEMA]
+    if 0 < v < len(steps):                  # 已有資料、又有新的 migration：先備份
+        print(f'資料庫第 {v} 版 → 第 {len(steps)} 版，已備份到 {backup(cx, f"v{v}")}', flush=True)
     for n, f in enumerate(steps, 1):
         if n > v:
             # foreign_keys 只能在交易外切換；關掉才能重建被參照的表，commit 前檢查參照仍然完整

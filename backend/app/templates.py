@@ -1,4 +1,4 @@
-import hashlib, shutil, tempfile
+import hashlib, shutil, tempfile, threading
 from pathlib import Path
 from urllib.parse import quote
 from fastapi import APIRouter, Depends, File, Form, UploadFile
@@ -10,7 +10,7 @@ from .auth import current_user
 from .db import connect, jd, jl, row, rows, tx
 from .errors import err, need
 from .perm import can
-from .report_convert import convert
+from .report_convert import ConvertTimeout, convert_isolated
 from .report_types import names, require_active
 from .template_import import parse, summary
 
@@ -84,8 +84,19 @@ def upload_template(docx: UploadFile = File(...), xlsx: UploadFile | None = File
     return get_template(tid, u)
 
 
-MAX_SOURCE = 100 * 1024 * 1024
 MAGIC = {'.pdf': b'%PDF', '.docx': b'PK'}
+CONVERTING = threading.BoundedSemaphore(1)     # 同時只轉一份，避免拖慢整個系統
+
+
+def _save_upload(f, dest, limit_mb):
+    """邊收邊存，超過上限立刻停止（不必等整個檔案收完）。"""
+    limit, n = limit_mb * 1024 * 1024, 0
+    with dest.open('wb') as out:
+        while chunk := f.read(1024 * 1024):
+            n += len(chunk)
+            if n > limit:
+                raise err(400, 'too_large', f'檔案超過 {limit_mb} MB')
+            out.write(chunk)
 
 
 @r.post('/templates/convert', status_code=201)
@@ -98,27 +109,35 @@ def convert_report(file: UploadFile = File(...), name: str = Form(...), report_t
         raise err(400, 'bad_file', '只接受 PDF（.pdf）或 Word（.docx）年報')
     if not name.strip():
         raise err(400, 'bad_name', '請填範本名稱')
-    with tempfile.TemporaryDirectory() as d:
-        src, out, xl = Path(d) / f'source{suffix}', Path(d) / 'template.docx', Path(d) / 'mapping.xlsx'
-        with src.open('wb') as f:
-            shutil.copyfileobj(file.file, f)
-        if src.stat().st_size > MAX_SOURCE:
-            raise err(400, 'too_large', '檔案超過 100 MB')
-        with src.open('rb') as f:
-            if not f.read(4).startswith(MAGIC[suffix]):
-                raise err(400, 'bad_file', f'檔案內容不是 {suffix[1:].upper()}')
-        try:
-            st = convert(src, out, xl)
-        except ValueError as e:
-            raise err(400, 'convert_failed', str(e))
-        except Exception as e:
-            raise err(400, 'convert_failed', f'無法讀取這個檔案：{e}')
-        with tx() as cx:
-            tid = import_template(cx, out, xl, name.strip(), report_type, u['account'])
-            log(cx, u['account'], 'template_convert', 'template', tid, {'file': file.filename, **st})
+    if not CONVERTING.acquire(blocking=False):
+        raise err(429, 'busy', '另一份年報正在轉換，請稍後再試')
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            tid, st = _convert_and_import(file, suffix, name, report_type, u, Path(d))
+    finally:
+        CONVERTING.release()
     res = get_template(tid, u)
     res['convert'] = st
     return res
+
+
+def _convert_and_import(file, suffix, name, report_type, u, d):
+    src, out, xl = d / f'source{suffix}', d / 'template.docx', d / 'mapping.xlsx'
+    _save_upload(file.file, src, config.MAX_UPLOAD_MB)
+    with src.open('rb') as f:
+        if not f.read(4).startswith(MAGIC[suffix]):
+            raise err(400, 'bad_file', f'檔案內容不是 {suffix[1:].upper()}')
+    try:
+        st = convert_isolated(src, out, xl, timeout=config.CONVERT_TIMEOUT,
+                              max_pages=config.MAX_PDF_PAGES, max_unzipped_mb=config.MAX_DOCX_UNZIPPED_MB)
+    except ConvertTimeout as e:
+        raise err(400, 'convert_timeout', str(e))
+    except ValueError as e:
+        raise err(400, 'convert_failed', str(e))
+    with tx() as cx:
+        tid = import_template(cx, out, xl, name.strip(), report_type, u['account'])
+        log(cx, u['account'], 'template_convert', 'template', tid, {'file': file.filename, **st})
+    return tid, st
 
 
 @r.get('/templates/{tid}/template.docx')

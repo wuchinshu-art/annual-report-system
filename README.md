@@ -146,6 +146,17 @@ API：`POST /api/templates/convert`（admin；multipart 欄位 `file`、`name`�
 
 PDF 用 `pdfplumber`（MIT 授權）讀取；舊的 `.venv` 由 `start.sh` 自動補裝。
 
+**轉換的限制**（環境變數，預設值如下）：
+
+| 變數 | 預設 | 說明 |
+|---|---|---|
+| `MAX_UPLOAD_MB` | 100 | 上傳大小；邊收邊檢查，超過立刻停止（`too_large`） |
+| `MAX_PDF_PAGES` | 500 | PDF 頁數上限 |
+| `MAX_DOCX_UNZIPPED_MB` | 300 | Word 檔解壓後的總大小上限（防壓縮炸彈）；也會檢查是不是有效的 .docx |
+| `CONVERT_TIMEOUT` | 180 | 單次轉換秒數上限；超過就中止（`convert_timeout`） |
+
+每次轉換在獨立的子程序執行，逾時直接終止、記憶體隨程序釋放，不會拖住伺服器；同時只轉一份，第二份回 429「另一份年報正在轉換」。nginx 的 `client_max_body_size`（110m）與 `/api/` 的 `proxy_read_timeout`（240s）要配合上面兩個值調整。
+
 ## 帳號管理
 
 只有 admin 看得到「帳號管理」頁（`/admin/users`），後端建立帳號、修改帳號、設定密碼的 API 也只接受 admin（非 admin 回 403）；一般使用者只能讀取指派用的帳號清單、修改自己的密碼。
@@ -255,11 +266,14 @@ python -m scripts.seed_test_data --agm-source ~/114年年報.pdf          # 股�
 cd backend && pytest
 ```
 
-涵蓋：範本解析（章節、表格、合併儲存格）、登入與角色、專案經理只看到自己的報告、admin 不能看內容與匯出、指派後撰稿人只能編自己的節、版本衝突與重複內容、admin 換專案經理與刪除、觸發器擋下版本與稽核的修改刪除、Word 匯出的標題與表格數；帳號管理（`tests/test_accounts.py`：未建立的帳號不能登入、只有 admin 能管帳號、本機密碼與強制改密碼、鎖定與重設、重設後登出、停用）；年報轉範本（`tests/test_convert.py`：Word 年報有／沒有標題樣式、不抄去年內容、表頭與財務表列名、左右欄表格、PDF 目錄換行條目、橫式文字轉正、多層表頭、頁碼註記、API 權限與檔案檢查）；測試資料腳本（`tests/test_seed.py`：空資料庫建出兩本報告、每節有撰稿人且已填、重跑不重複、系統密碼的撰稿人不被代登入）；報告類型（`tests/test_report_types.py`：只有 admin 能管、代碼檢查、新類型用於範本與報告、改名、停用、刪除限制、舊資料庫升級後資料與外鍵完整）。設定 `SAMPLE_REPORT_PDF=年報.pdf` 會多跑一次真實 PDF。
+涵蓋：範本解析（章節、表格、合併儲存格）、登入與角色、專案經理只看到自己的報告、admin 不能看內容與匯出、指派後撰稿人只能編自己的節、版本衝突與重複內容、admin 換專案經理與刪除、觸發器擋下版本與稽核的修改刪除、Word 匯出的標題與表格數；帳號管理（`tests/test_accounts.py`：未建立的帳號不能登入、只有 admin 能管帳號、本機密碼與強制改密碼、鎖定與重設、重設後登出、停用）；年報轉範本（`tests/test_convert.py`：Word 年報有／沒有標題樣式、不抄去年內容、表頭與財務表列名、左右欄表格、PDF 目錄換行條目、橫式文字轉正、多層表頭、頁碼註記、API 權限與檔案檢查）；快取標頭、migration 前備份、轉換限制（`tests/test_limits.py`：上傳大小、PDF 頁數、Word 解壓大小與壞檔、逾時、同時只轉一份）；測試資料腳本（`tests/test_seed.py`：空資料庫建出兩本報告、每節有撰稿人且已填、重跑不重複、系統密碼的撰稿人不被代登入）；報告類型（`tests/test_report_types.py`：只有 admin 能管、代碼檢查、新類型用於範本與報告、改名、停用、刪除限制、舊資料庫升級後資料與外鍵完整）。設定 `SAMPLE_REPORT_PDF=年報.pdf` 會多跑一次真實 PDF。
 
 ## 部署
 
 `deploy/` 有 systemd unit、環境變數範例與 nginx 設定。單一 uvicorn worker（所有寫入在同一程序），nginx 提供 `frontend/dist` 並把 `/api` 轉給 uvicorn。資料在 `DATA_DIR`（`app.db`、`templates/`），只給服務帳號讀寫。資料庫在啟動時依 `PRAGMA user_version` 自動跑 migration（`app/schema.sql` 為第 1 版，之後的放 `backend/migrations/`，目前有 `002_local_password.sql`、`003_report_type.sql`；migration 在外鍵檢查關閉下執行，commit 前做 `foreign_key_check`）。
+
+- **migration 前自動備份**：已有資料的資料庫要升級時，先用 SQLite 線上備份複製到資料庫旁的 `backups/`（檔名如 `app-v2-20261217-220133.db`，`v2` 是升級前的版本），只留最新 `BACKUP_KEEP` 份（預設 10）。升級出問題時，停服務後把備份檔複製回 `app.db` 即可。這不取代每日備份（尚未實作）。
+- **瀏覽器快取**：`index.html` 回 `Cache-Control: no-cache`（每次向伺服器確認，更新後不會卡在舊版畫面），`/assets/`（檔名含內容雜湊）回一年的 `immutable`，`/api/` 回 `no-store`。用 uvicorn 直接開時由程式設定，用 nginx 時由 `deploy/nginx.conf` 設定。
 
 ## 目錄
 

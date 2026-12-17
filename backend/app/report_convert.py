@@ -312,10 +312,13 @@ def _band_of(bands, v):
 
 
 class Pdf:
-    def __init__(self, path):
+    def __init__(self, path, max_pages=None):
         import pdfplumber
         self.pdf = pdfplumber.open(path)
         self.pages = self.pdf.pages
+        if max_pages and len(self.pages) > max_pages:
+            self.pdf.close()
+            raise ValueError(f'PDF 有 {len(self.pages)} 頁，超過上限 {max_pages} 頁')
         self.lines, self.rot, self.vchars = [], {}, {}
         for i, p in enumerate(self.pages):
             chars = p.chars
@@ -460,8 +463,8 @@ def locate(doc, entries, skip):
     return hits, offset
 
 
-def pdf_events(path):
-    doc = Pdf(path)
+def pdf_events(path, max_pages=None, **_):
+    doc = Pdf(path, max_pages)
     try:
         toc_pages, entries = parse_toc(doc)
         toc = any(e['level'] == 1 for e in entries)
@@ -558,7 +561,22 @@ def _table_data(tbl):
     return out
 
 
-def docx_events(path):
+def check_docx(path, max_unzipped_mb=None):
+    """Word 檔是 zip：先檢查是不是有效的 zip，以及解壓後總大小（避免壓縮炸彈）。"""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            total = sum(i.file_size for i in z.infolist())
+            if 'word/document.xml' not in z.namelist():
+                raise ValueError('不是有效的 Word（.docx）檔')
+    except zipfile.BadZipFile:
+        raise ValueError('不是有效的 Word（.docx）檔')
+    if max_unzipped_mb and total > max_unzipped_mb * 1024 * 1024:
+        raise ValueError(f'Word 檔解壓後 {total // 1024 // 1024} MB，超過上限 {max_unzipped_mb} MB')
+
+
+def docx_events(path, max_unzipped_mb=None, **_):
+    check_docx(path, max_unzipped_mb)
     from docx import Document
     from docx.oxml.ns import qn
     from docx.table import Table
@@ -640,13 +658,14 @@ def depts(chapters):
 KINDS = {'.pdf': pdf_events, '.docx': docx_events}
 
 
-def extract(path):
-    """回傳 {'chapters': [(章, 部門, [(節, 部門, 項目)])], 'source', 'toc', 'pages', 'rotated_pages', 'missing'}"""
+def extract(path, **limits):
+    """回傳 {'chapters': [(章, 部門, [(節, 部門, 項目)])], 'source', 'toc', 'pages', 'rotated_pages', 'missing'}
+    limits：max_pages（PDF 頁數）、max_unzipped_mb（Word 解壓後大小）。"""
     path = Path(path)
     fn = KINDS.get(path.suffix.lower())
     if fn is None:
         raise ValueError('只支援 .pdf 與 .docx')
-    events, meta = fn(path)
+    events, meta = fn(path, **limits)
     chapters = assemble(events)
     if not any(ss for _, ss in chapters):
         raise ValueError('辨識不出章節')
@@ -662,10 +681,44 @@ def stats(res):
             'toc': res['toc'], 'pages': res['pages'], 'rotated_pages': res['rotated_pages'], 'missing': res['missing']}
 
 
-def convert(src, docx_out, xlsx_out=None):
+def convert(src, docx_out, xlsx_out=None, **limits):
     """年報 PDF／Word → 範本 Word（＋章節對照清單 xlsx）。回傳 stats。"""
-    res = extract(src)
+    res = extract(src, **limits)
     build(res['chapters'], docx_out)
     if xlsx_out:
         mapping_from(res['chapters'], xlsx_out)
     return stats(res)
+
+
+class ConvertTimeout(Exception):
+    pass
+
+
+def _child(q, args, limits):
+    try:
+        q.put(('ok', convert(*args, **limits)))
+    except ValueError as e:
+        q.put(('value', str(e)))
+    except Exception as e:                     # noqa: BLE001 — 傳回父程序顯示
+        q.put(('error', f'{type(e).__name__}: {e}'))
+
+
+def convert_isolated(src, docx_out, xlsx_out=None, timeout=180, **limits):
+    """在獨立程序裡轉換：超過 timeout 秒就終止（不拖住伺服器），記憶體也隨程序釋放。
+    轉換失敗丟 ValueError（訊息可給使用者看）、逾時丟 ConvertTimeout。"""
+    import multiprocessing as mp, queue
+    ctx = mp.get_context('spawn')
+    q = ctx.Queue()
+    p = ctx.Process(target=_child, args=(q, (str(src), str(docx_out), xlsx_out and str(xlsx_out)), limits), daemon=True)
+    p.start()
+    try:
+        kind, val = q.get(timeout=timeout)
+    except queue.Empty:
+        raise ConvertTimeout(f'轉換超過 {timeout:g} 秒，已中止（檔案可能太大或格式太複雜）')
+    finally:
+        if p.is_alive():
+            p.kill()
+        p.join(5)
+    if kind == 'ok':
+        return val
+    raise ValueError(val if kind == 'value' else f'無法讀取這個檔案：{val}')

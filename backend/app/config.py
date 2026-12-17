@@ -14,6 +14,12 @@ LDAP_DOMAIN = env('LDAP_DOMAIN', 'bonsai')        # bind 用 帳號@網域
 LDAP_BASE_DN = env('LDAP_BASE_DN', '')
 LDAP_ADMIN_GROUP = env('LDAP_ADMIN_GROUP', '')    # memberOf 含此 DN 即 admin
 LDAP_PM_GROUP = env('LDAP_PM_GROUP', '')          # memberOf 含此 DN 即 pm（選用）
+# 年報轉範本的限制（上傳大小、PDF 頁數、Word 解壓後大小、單次轉換秒數）
+MAX_UPLOAD_MB = int(env('MAX_UPLOAD_MB', '100'))
+MAX_PDF_PAGES = int(env('MAX_PDF_PAGES', '500'))
+MAX_DOCX_UNZIPPED_MB = int(env('MAX_DOCX_UNZIPPED_MB', '300'))
+CONVERT_TIMEOUT = float(env('CONVERT_TIMEOUT', '180'))
+BACKUP_KEEP = int(env('BACKUP_KEEP', '10'))       # migration 前自動備份保留份數
 FRONTEND_DIST = Path(env('FRONTEND_DIST', Path(__file__).resolve().parents[2] / 'frontend' / 'dist'))
 
 if AUTH_DEV and APP_ENV == 'production':

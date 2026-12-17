@@ -43,6 +43,21 @@ async def bad_request(_, e):
     return JSONResponse({'error': 'validation', 'message': '欄位不正確', 'detail': e.errors()}, 422)
 
 
+# index.html 每次都要向伺服器確認（不然更新後瀏覽器還在用舊版）；assets 檔名含內容雜湊，可以長期快取
+NO_CACHE = {'Cache-Control': 'no-cache'}
+IMMUTABLE = 'public, max-age=31536000, immutable'
+
+
+@app.middleware('http')
+async def cache_headers(request, call_next):
+    resp = await call_next(request)
+    if request.url.path.startswith('/assets/') and resp.status_code == 200:
+        resp.headers['Cache-Control'] = IMMUTABLE
+    elif request.url.path.startswith('/api/'):
+        resp.headers.setdefault('Cache-Control', 'no-store')
+    return resp
+
+
 if config.FRONTEND_DIST.exists():   # 正式環境由 nginx 提供；開發時方便直接用 uvicorn 開
     app.mount('/assets', StaticFiles(directory=config.FRONTEND_DIST / 'assets'), name='assets')
 
@@ -50,4 +65,4 @@ if config.FRONTEND_DIST.exists():   # 正式環境由 nginx 提供；開發時�
     def spa(path: str):
         if path.startswith('api/'):
             return JSONResponse({'error': 'not_found', 'message': '找不到'}, 404)
-        return FileResponse(config.FRONTEND_DIST / 'index.html')
+        return FileResponse(config.FRONTEND_DIST / 'index.html', headers=NO_CACHE)
