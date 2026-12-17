@@ -43,6 +43,7 @@ async function load() {
   if (sec.value.can.approve && !users.value.length) users.value = await api('/users')
   route.value = sec.value.can.submit ? await api(`/sections/${props.id}/route`) : null
   dirty.value = false
+  if (!cmpB.value) { cmpB.value = sec.value.current_ver; cmpA.value = Math.max(1, sec.value.current_ver - 1) }
 }
 async function act(path: string, body: any = {}, ok = '') {
   msg.value = ''
@@ -60,6 +61,23 @@ async function forceUnlock() {
 }
 const ACTION: Record<string, string> = { approve: '核可', return: '退回' }
 const APPROVAL: Record<string, string> = { pending: '簽核中', approved: '已核可', returned: '已退回', cancelled: '已抽回' }
+// 版本比較
+const cmpA = ref(0), cmpB = ref(0), cmp = ref<any>(null), onlyChanges = ref(true)
+async function compare(a = cmpA.value, b = cmpB.value) {
+  if (a > b) [a, b] = [b, a]
+  cmpA.value = a; cmpB.value = b
+  try { cmp.value = await api(`/sections/${props.id}/diff?a=${a}&b=${b}`) } catch (e: any) { msg.value = e.message }
+}
+// 只看差異時，連續相同的段只留前後各一段
+const shown = computed(() => {
+  const ls = cmp.value?.lines ?? []
+  if (!onlyChanges.value) return ls
+  const keep = ls.map((l: any, i: number) => l.op !== 'equal' || ls[i - 1]?.op && ls[i - 1].op !== 'equal' || ls[i + 1]?.op && ls[i + 1].op !== 'equal')
+  const out: any[] = []
+  ls.forEach((l: any, i: number) => { if (keep[i]) out.push(l); else if (out.at(-1)?.op !== 'skip') out.push({ op: 'skip' }) })
+  return out
+})
+const KIND: Record<string, string> = { h2: 'font-bold', h3: 'font-bold', h4: 'font-semibold', row: 'font-mono text-xs', table: 'text-xs text-slate-400', li: 'pl-4' }
 const verNote = (ver: number) => approvals.value.filter(a => a.ver === ver).map(a => APPROVAL[a.status]).join('、')
 async function save(milestone = 'manual') {
   msg.value = ''
@@ -128,13 +146,43 @@ load()
           <template v-else>送審後依序由 {{ route.steps.map(s => s.name).join(' → ') }} 簽核；送審中不能修改，直到核可後重新開放、被退回或抽回。</template></p>
       </div>
       <p v-if="msg" class="text-sm text-slate-600">{{ msg }}</p>
+      <div v-if="cmp" class="card space-y-2">
+        <div class="flex flex-wrap items-center gap-2 text-sm">
+          <b>版本比較</b>
+          <span>v{{ cmp.a.ver }}（{{ cmp.a.created_by }}，{{ fmt(cmp.a.created_at) }}）→ v{{ cmp.b.ver }}（{{ cmp.b.created_by }}，{{ fmt(cmp.b.created_at) }}）</span>
+          <span class="text-xs"><span class="text-green-700">新增 {{ cmp.stats.insert }}</span>・<span class="text-red-700">刪除 {{ cmp.stats.delete }}</span>・<span class="text-amber-700">修改 {{ cmp.stats.change }}</span> 段</span>
+          <label class="text-xs ml-auto"><input v-model="onlyChanges" type="checkbox" /> 只看差異</label>
+          <button class="btn-ghost" @click="cmp = null">關閉</button>
+        </div>
+        <p v-if="!cmp.stats.insert && !cmp.stats.delete && !cmp.stats.change" class="text-sm text-slate-500">兩個版本的文字相同（可能只有格式不同）。</p>
+        <div class="text-sm space-y-0.5 max-h-[60vh] overflow-auto">
+          <template v-for="(l, i) in shown" :key="i">
+            <p v-if="l.op === 'skip'" class="text-xs text-slate-400 text-center">⋯ 未變更 ⋯</p>
+            <p v-else class="rounded px-2 py-0.5 whitespace-pre-wrap" :class="[KIND[l.kind],
+              { equal: 'text-slate-500', insert: 'bg-green-50 text-green-800', delete: 'bg-red-50 text-red-700 line-through', change: 'bg-amber-50' }[l.op as string]]">
+              <span class="select-none text-slate-400 mr-1">{{ { insert: '＋', delete: '－', change: '～', equal: '　' }[l.op as string] }}</span>
+              <template v-if="l.op === 'change'"><span v-for="(g, j) in l.segs" :key="j"
+                :class="{ insert: 'bg-green-200 text-green-900', delete: 'bg-red-200 text-red-800 line-through', equal: '' }[g.op as string]">{{ g.text }}</span></template>
+              <template v-else>{{ l.text }}</template>
+            </p>
+          </template>
+        </div>
+      </div>
       <div class="card"><EditorContent :editor="editor" /></div>
     </div>
     <aside class="space-y-4">
       <div class="card h-fit">
         <h2 class="font-bold text-sm mb-2">版本（目前 v{{ sec.current_ver }}<template v-if="sec.approved_ver">・核可 v{{ sec.approved_ver }}</template>）</h2>
+        <div v-if="versions.length > 1" class="flex items-center gap-1 text-xs mb-2">
+          <select v-model.number="cmpA" class="input py-0.5"><option v-for="v in versions" :key="v.ver" :value="v.ver">v{{ v.ver }}</option></select>→
+          <select v-model.number="cmpB" class="input py-0.5"><option v-for="v in versions" :key="v.ver" :value="v.ver">v{{ v.ver }}</option></select>
+          <button class="btn-ghost py-0.5 px-2" :disabled="cmpA === cmpB" @click="compare()">比較</button>
+        </div>
+        <button v-if="sec.approved_ver && sec.approved_ver !== sec.current_ver" class="btn-ghost text-xs mb-2 w-full" @click="compare(sec.approved_ver, sec.current_ver)">與核可版 v{{ sec.approved_ver }} 比較</button>
         <ul class="text-xs space-y-1">
-          <li v-for="v in versions" :key="v.ver">v{{ v.ver }}・{{ { template: '範本', manual: '手動', auto: '自動' }[v.milestone as string] ?? v.milestone }}・{{ v.created_by }}
+          <li v-for="v in versions" :key="v.ver">
+            <button v-if="v.ver !== sec.current_ver" class="float-right text-blue-700 hover:underline" @click="compare(v.ver, sec.current_ver)">與目前比較</button>
+            v{{ v.ver }}・{{ { template: '範本', manual: '手動', auto: '自動' }[v.milestone as string] ?? v.milestone }}・{{ v.created_by }}
             <span v-if="verNote(v.ver)" class="text-amber-700">・{{ verNote(v.ver) }}</span><br /><span class="text-slate-400">{{ fmt(v.created_at) }}</span></li>
         </ul>
       </div>

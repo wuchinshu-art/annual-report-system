@@ -11,6 +11,7 @@
 - **admin**：帳號管理（建立帳號、設定／重設密碼、角色、部門／主管手動維護、停用）、範本（匯入、停用、看結構）、所有報告（看結構與進度、更換專案經理、刪除）、簽核路線、稽核紀錄。admin 預設**不看章節內容、不匯出**（照規劃文件：未公開年報內容只給專案經理與撰稿人）。
 - **專案經理**：用範本建立報告（每種報告每年一本）、改截止日、指派各節的部門、撰稿人、截止日、編輯內容、匯出 Word 草稿。
 - **章節編輯**：TipTap 編輯器（標題、清單、表格、粗斜底線），每次儲存產生一個不可修改的版本，版本不符回 409，內容沒變不產生新版本；每 5 分鐘有變更才自動存一次。
+- **版本比較**：章節頁右側選兩個版本按「比較」（或某一版的「與目前比較」、「與核可版比較」），逐段列出新增（綠）、刪除（紅、刪除線）、修改（黃，段內逐字標出改了哪些字）；表格逐列比對，預設只看差異（前後各留一段未變更的）。只比文字，粗體等格式變更不算。
 - **章節簽核與編輯鎖**：撰稿人送審 → 審稿人 → 專案經理逐關核可，可退回、加簽、抽回，請假時由代理人簽；同一節同時只有一個人能編輯。左上「待簽」列出輪到你的章節。詳見下方〈章節簽核與編輯鎖〉。
 - **Word 匯出**：用匯入時的範本 .docx 保留封面與目錄，內文依樣式名稱重建，頁首加「草稿＋匯出人＋時間」，開檔時提示更新目錄。
 - **權限都在後端** `app/perm.py` 的 `can()`；API 回傳 `can` 欄位給前端決定按鈕。別人的報告一律回 404，不透露存在。
@@ -18,7 +19,7 @@
 
 ## 還沒做（照開發計畫順序）
 
-差異比對與還原、上傳財報 Word 的節、附件與圖片、整本核定與定版、修訂版、催簽信、每晚 AD 同步、每日備份腳本。
+版本還原、上傳財報 Word 的節、附件與圖片、整本核定與定版、修訂版、催簽信、每晚 AD 同步、每日備份腳本。
 
 ## 一鍵啟動
 
@@ -104,6 +105,8 @@ API：`GET /api/report-types`（admin 看到全部，其他人只有啟用中的
 | POST | `/api/sections/{id}/approve`、`/return`、`/extra` | 目前這一關的人或其代理人 | `{"comment"}`；退回必填意見；加簽另帶 `{"account"}` |
 | POST | `/api/sections/{id}/withdraw`、`/reopen` | 送審人或專案經理；重新開放限專案經理 | |
 | GET | `/api/sections/{id}/approvals` | 看得到內容的人 | 簽核紀錄 |
+| GET | `/api/sections/{id}/versions/{ver}` | 看得到內容的人 | 某一版的內容 |
+| GET | `/api/sections/{id}/diff?a=舊版&b=新版` | 看得到內容的人 | 兩版差異：`lines`（`op`＝equal/insert/delete/change，change 帶逐字 `segs`）與 `stats` |
 | GET | `/api/sections/{id}/route` | 撰稿人、專案經理 | 送審前預覽會經過哪些人；有問題時 `error` 說明原因 |
 | GET / POST | `/api/flows` | admin | 列出（含可選部門、代稱、系統預設）／新增 `{"report_type","dept_code","steps"}` |
 | PUT / DELETE | `/api/flows/{id}` | admin | 修改／刪除路線 |
@@ -329,7 +332,7 @@ python -m scripts.seed_test_data --approvals                         # 另外在
 cd backend && pytest
 ```
 
-涵蓋：範本解析（章節、表格、合併儲存格）、登入與角色、專案經理只看到自己的報告、admin 不能看內容與匯出、指派後撰稿人只能編自己的節、版本衝突與重複內容、admin 換專案經理與刪除、觸發器擋下版本與稽核的修改刪除、Word 匯出的標題與表格數；帳號管理（`tests/test_accounts.py`：未建立的帳號不能登入、只有 admin 能管帳號、本機密碼與強制改密碼、鎖定與重設、重設後登出、停用）；年報轉範本（`tests/test_convert.py`：Word 年報有／沒有標題樣式、不抄去年內容、表頭與財務表列名、左右欄表格、PDF 目錄換行條目、橫式文字轉正、多層表頭、頁碼註記、API 權限與檔案檢查）；快取標頭、migration 前備份、轉換限制（`tests/test_limits.py`：上傳大小、PDF 頁數、Word 解壓大小與壞檔、逾時、同時只轉一份）；測試資料腳本（`tests/test_seed.py`：空資料庫建出兩本報告、每節有撰稿人且已填、重跑不重複、系統密碼的撰稿人不被代登入、審稿人不是撰稿人、簽核示範的各節狀態與待簽、重跑不重複送審）；章節簽核與編輯鎖（`tests/test_approvals.py`：送審到核可、退回要寫原因、抽回、重新開放、加簽、代理人與代理期間、跳過送審人自己、自訂路線、編輯鎖互斥／強制解除／逾時、刪除報告一併清除簽核）；簽核路線管理（`tests/test_flows.py`：只有 admin、欄位檢查與重複、部門路線優先於類型預設、送審前預覽、改路線不影響已送審、停用帳號的警示、刪除類型一併刪除路線）；報告類型（`tests/test_report_types.py`：只有 admin 能管、代碼檢查、新類型用於範本與報告、改名、停用、刪除限制、舊資料庫升級後資料與外鍵完整）。設定 `SAMPLE_REPORT_PDF=年報.pdf` 會多跑一次真實 PDF。
+涵蓋：範本解析（章節、表格、合併儲存格）、登入與角色、專案經理只看到自己的報告、admin 不能看內容與匯出、指派後撰稿人只能編自己的節、版本衝突與重複內容、admin 換專案經理與刪除、觸發器擋下版本與稽核的修改刪除、Word 匯出的標題與表格數；帳號管理（`tests/test_accounts.py`：未建立的帳號不能登入、只有 admin 能管帳號、本機密碼與強制改密碼、鎖定與重設、重設後登出、停用）；年報轉範本（`tests/test_convert.py`：Word 年報有／沒有標題樣式、不抄去年內容、表頭與財務表列名、左右欄表格、PDF 目錄換行條目、橫式文字轉正、多層表頭、頁碼註記、API 權限與檔案檢查）；快取標頭、migration 前備份、轉換限制（`tests/test_limits.py`：上傳大小、PDF 頁數、Word 解壓大小與壞檔、逾時、同時只轉一份）；測試資料腳本（`tests/test_seed.py`：空資料庫建出兩本報告、每節有撰稿人且已填、重跑不重複、系統密碼的撰稿人不被代登入、審稿人不是撰稿人、簽核示範的各節狀態與待簽、重跑不重複送審）；章節簽核與編輯鎖（`tests/test_approvals.py`：送審到核可、退回要寫原因、抽回、重新開放、加簽、代理人與代理期間、跳過送審人自己、自訂路線、編輯鎖互斥／強制解除／逾時、刪除報告一併清除簽核）；版本比較（`tests/test_diff.py`：段落／清單／表格攤平、新增刪除修改與逐字標示、API 權限與不存在的版本）；簽核路線管理（`tests/test_flows.py`：只有 admin、欄位檢查與重複、部門路線優先於類型預設、送審前預覽、改路線不影響已送審、停用帳號的警示、刪除類型一併刪除路線）；報告類型（`tests/test_report_types.py`：只有 admin 能管、代碼檢查、新類型用於範本與報告、改名、停用、刪除限制、舊資料庫升級後資料與外鍵完整）。設定 `SAMPLE_REPORT_PDF=年報.pdf` 會多跑一次真實 PDF。
 
 ## 部署
 
@@ -343,7 +346,7 @@ cd backend && pytest
 ```
 backend/app/   main.py config.py db.py schema.sql auth.py passwords.py perm.py audit.py errors.py
                users.py report_types.py templates.py template_import.py template_build.py report_convert.py
-               reports.py flow.py approvals.py flows.py export_docx.py
+               reports.py diff.py flow.py approvals.py flows.py export_docx.py
 backend/migrations/   002_local_password.sql 003_report_type.sql 004_approval_note.sql
 backend/scripts/import_template.py build_templates.py convert_report.py seed_test_data.py   backend/tests/
 frontend/src/  api.ts store.ts router.ts App.vue pages/ components/

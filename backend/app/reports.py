@@ -7,6 +7,7 @@ from .audit import log
 from .auth import current_user
 from .db import connect, jd, jl, row, rows, tx
 from .errors import err, need
+from .diff import diff
 from .export_docx import build
 from .flow import acting, current_step, lock_info, lock_live, now, open_approval, principals
 from .perm import caps, can
@@ -292,6 +293,40 @@ def versions(sid: int, u=Depends(current_user)):
         rep, s = _section(cx, u, sid)
         need(can(u, 'section.read', rep, s))
         return rows(cx, 'select ver, milestone, created_by, created_at from section_version where section_id=? order by ver desc', sid)
+    finally:
+        cx.close()
+
+
+@r.get('/sections/{sid}/versions/{ver}')
+def version(sid: int, ver: int, u=Depends(current_user)):
+    cx = connect()
+    try:
+        rep, s = _section(cx, u, sid)
+        need(can(u, 'section.read', rep, s))
+        v = row(cx, 'select ver, content, milestone, created_by, created_at from section_version where section_id=? and ver=?', sid, ver)
+        if not v:
+            raise err(404, 'not_found', f'沒有第 {ver} 版')
+        v['content'] = jl(v['content'])
+        return v
+    finally:
+        cx.close()
+
+
+@r.get('/sections/{sid}/diff')
+def version_diff(sid: int, a: int, b: int, u=Depends(current_user)):
+    """比較同一節的兩個版本（a＝舊、b＝新）。"""
+    cx = connect()
+    try:
+        rep, s = _section(cx, u, sid)
+        need(can(u, 'section.read', rep, s))
+        vs = {v['ver']: v for v in rows(cx, 'select ver, content, created_by, created_at from section_version where section_id=? and ver in (?,?)', sid, a, b)}
+        for x in (a, b):
+            if x not in vs:
+                raise err(404, 'not_found', f'沒有第 {x} 版')
+        out = diff(jl(vs[a]['content']), jl(vs[b]['content']))
+        out['a'] = {k: vs[a][k] for k in ('ver', 'created_by', 'created_at')}
+        out['b'] = {k: vs[b][k] for k in ('ver', 'created_by', 'created_at')}
+        return out
     finally:
         cx.close()
 
