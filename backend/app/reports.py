@@ -1,0 +1,268 @@
+import hashlib
+from datetime import date
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import Response
+from pydantic import BaseModel
+from .audit import log
+from .auth import current_user
+from .db import connect, jd, jl, row, rows, tx
+from .errors import err, need
+from .export_docx import build
+from .perm import caps, can
+from .report_types import names, require_active
+
+r = APIRouter()
+R_ACTS = ('report.view', 'report.manage', 'report.reassign', 'report.delete', 'report.export')
+S_ACTS = ('section.read', 'section.edit')
+
+
+class ReportIn(BaseModel):
+    template_id: int
+    year: int
+    title: str | None = None
+    due_date: date | None = None
+    owner: str | None = None
+
+
+class ReportPatch(BaseModel):
+    title: str | None = None
+    due_date: date | None = None
+    owner: str | None = None
+
+
+class Assign(BaseModel):
+    dept_code: str | None = None
+    writer: str | None = None
+    reviewer: str | None = None
+    due_date: date | None = None
+
+
+class Content(BaseModel):
+    base_ver: int
+    content: dict
+    milestone: str = 'manual'
+
+
+def _report(cx, u, rid):
+    rep = row(cx, 'select r.*, u.name owner_name, t.name template_name from report r join app_user u on u.account=r.owner '
+                  'join template t on t.id=r.template_id where r.id=?', rid)
+    if not rep:
+        raise err(404, 'not_found', '找不到報告')
+    rep['_assigned'] = bool(row(cx, 'select 1 from section s join chapter c on c.id=s.chapter_id '
+                                    'where c.report_id=? and ? in (s.writer, s.reviewer)', rid, u['account']))
+    need(can(u, 'report.view', rep), '這份報告不是你的', 404, 'not_found')  # 不透露別人報告存在
+    return rep
+
+
+def _section(cx, u, sid):
+    s = row(cx, 'select s.*, c.report_id from section s join chapter c on c.id=s.chapter_id where s.id=?', sid)
+    if not s:
+        raise err(404, 'not_found', '找不到章節')
+    return _report(cx, u, s['report_id']), s
+
+
+def _pm(cx, account, u):
+    """專案經理必須是啟用中、有 pm（或 admin）角色的帳號；admin 指定沒有 pm 角色的帳號時自動加上 pm。"""
+    p = row(cx, 'select roles, active from app_user where account=?', account)
+    if not (p and p['active']):
+        raise err(400, 'bad_owner', '專案經理必須是啟用中的帳號')
+    roles = set(jl(p['roles']))
+    if roles & {'pm', 'admin'}:
+        return
+    if not can(u, 'admin'):
+        raise err(400, 'bad_owner', '專案經理必須是有 pm 角色的帳號')
+    cx.execute('update app_user set roles=? where account=?', (jd(sorted(roles | {'pm'})), account))
+    log(cx, u['account'], 'user_update', 'user', None, {'account': account, 'roles': sorted(roles | {'pm'}), 'reason': '指定為專案經理'})
+
+
+def _user(cx, account):
+    if account and not row(cx, 'select 1 from app_user where account=? and active=1', account):
+        raise err(400, 'bad_user', f'找不到啟用中的帳號 {account}')
+
+
+def _out(u, rep, types=None):
+    rep['can'] = caps(u, R_ACTS, rep)
+    rep['type_name'] = (types if types is not None else names()).get(rep['report_type'], rep['report_type'])
+    rep.pop('_assigned', None)
+    return rep
+
+
+@r.get('/reports')
+def list_reports(u=Depends(current_user)):
+    cx = connect()
+    try:
+        q = '''select r.*, u.name owner_name, t.name template_name,
+                 (select count(*) from section s join chapter c on c.id=s.chapter_id where c.report_id=r.id) sections,
+                 (select count(*) from section s join chapter c on c.id=s.chapter_id where c.report_id=r.id and s.writer is not null) assigned,
+                 exists(select 1 from section s join chapter c on c.id=s.chapter_id where c.report_id=r.id and ? in (s.writer,s.reviewer)) _assigned
+               from report r join app_user u on u.account=r.owner join template t on t.id=r.template_id'''
+        out = [rep for rep in rows(cx, q + ' order by r.year desc, r.id desc', u['account']) if can(u, 'report.view', rep)]
+        types = names(cx)
+        return [_out(u, rep, types) for rep in out]
+    finally:
+        cx.close()
+
+
+@r.post('/reports', status_code=201)
+def create_report(b: ReportIn, request: Request, u=Depends(current_user)):
+    need(can(u, 'report.create'), '只有 admin 或專案經理可以建立報告')
+    owner = (b.owner or u['account']).lower()
+    need(owner == u['account'] or can(u, 'admin'), '只有 admin 可以替別人建立報告')
+    with tx() as cx:
+        _pm(cx, owner, u)
+        t = row(cx, 'select * from template where id=? and active=1', b.template_id)
+        if not t:
+            raise err(400, 'bad_template', '範本不存在或已停用')
+        tname = require_active(cx, t['report_type'])['name']
+        if row(cx, 'select 1 from report where report_type=? and year=?', t['report_type'], b.year):
+            raise err(409, 'duplicate', f'{b.year} 年的{tname}已經建立過')
+        title = b.title or f'{b.year} 年{tname}'
+        rid = cx.execute('insert into report(report_type,year,title,template_id,owner,due_date) values(?,?,?,?,?,?)',
+                         (t['report_type'], b.year, title, t['id'], owner, b.due_date and b.due_date.isoformat())).lastrowid
+        for ci, ch in enumerate(jl(t['structure']), 1):
+            cid = cx.execute('insert into chapter(report_id,seq,title,guide) values(?,?,?,?)',
+                             (rid, ci, ch['title'], ch['guide'])).lastrowid
+            for si, s in enumerate(ch['sections'], 1):
+                sid = cx.execute('insert into section(chapter_id,seq,code,title,guide,kind,dept_code,current_ver) values(?,?,?,?,?,?,?,1)',
+                                 (cid, si, s['code'], s['title'], s['guide'], s['kind'], s['dept'])).lastrowid
+                _version(cx, sid, 1, s['content'], 'template', u['account'])
+        log(cx, u['account'], 'report_create', 'report', rid, {'title': title, 'owner': owner, 'template_id': t['id']},
+            request.client and request.client.host)
+    return get_report(rid, u)
+
+
+def _version(cx, sid, ver, content, milestone, actor):
+    c = jd(content)
+    cx.execute('insert into section_version(section_id,ver,content,hash,milestone,created_by) values(?,?,?,?,?,?)',
+               (sid, ver, c, hashlib.sha256(c.encode()).hexdigest(), milestone, actor))
+
+
+@r.get('/reports/{rid}')
+def get_report(rid: int, u=Depends(current_user)):
+    cx = connect()
+    try:
+        rep = _report(cx, u, rid)
+        secs = rows(cx, '''select s.id, s.chapter_id, s.seq, s.code, s.title, s.guide, s.kind, s.dept_code, s.writer, w.name writer_name,
+                             s.reviewer, v.name reviewer_name, s.due_date, s.status, s.current_ver
+                           from section s join chapter c on c.id=s.chapter_id
+                           left join app_user w on w.account=s.writer left join app_user v on v.account=s.reviewer
+                           where c.report_id=? order by c.seq, s.seq''', rid)
+        chs = rows(cx, 'select id, seq, title, guide from chapter where report_id=? order by seq', rid)
+        for c in chs:
+            c['sections'] = [{**s, 'can': caps(u, S_ACTS, rep, s)} for s in secs if s['chapter_id'] == c['id']]
+        rep['chapters'] = chs
+        rep['progress'] = {st: sum(s['status'] == st for s in secs) for st in ('draft', 'submitted', 'approved', 'frozen')}
+        return _out(u, rep)
+    finally:
+        cx.close()
+
+
+@r.patch('/reports/{rid}')
+def update_report(rid: int, b: ReportPatch, u=Depends(current_user)):
+    ch = b.model_dump(exclude_unset=True)
+    with tx() as cx:
+        rep = _report(cx, u, rid)
+        need(can(u, 'report.manage', rep))
+        if 'owner' in ch:
+            need(can(u, 'report.reassign', rep), '只有 admin 可以更換專案經理')
+            ch['owner'] = ch['owner'].lower()
+            _pm(cx, ch['owner'], u)
+        if ch.get('due_date'):
+            ch['due_date'] = ch['due_date'].isoformat()
+        if ch:
+            cx.execute(f'update report set {",".join(f"{k}=?" for k in ch)} where id=?', (*ch.values(), rid))
+            log(cx, u['account'], 'report_update', 'report', rid, ch)
+    return get_report(rid, u)
+
+
+@r.delete('/reports/{rid}')
+def delete_report(rid: int, u=Depends(current_user)):
+    with tx() as cx:
+        rep = _report(cx, u, rid)
+        need(can(u, 'report.delete', rep), '只有 admin，或草稿階段的專案經理可以刪除')
+        if rep['status'] != 'drafting':
+            raise err(409, 'bad_state', '已送核定或定版的報告不能刪除')
+        cx.execute('delete from report where id=?', (rid,))
+        log(cx, u['account'], 'report_delete', 'report', rid, {'title': rep['title']})
+    return {'ok': True}
+
+
+@r.put('/sections/{sid}/assign')
+def assign(sid: int, b: Assign, u=Depends(current_user)):
+    ch = b.model_dump(exclude_unset=True)
+    with tx() as cx:
+        rep, s = _section(cx, u, sid)
+        need(can(u, 'report.manage', rep), '只有這份報告的專案經理或 admin 可以指派')
+        for k in ('writer', 'reviewer'):
+            if ch.get(k):
+                ch[k] = ch[k].lower()
+                _user(cx, ch[k])
+        if ch.get('due_date'):
+            ch['due_date'] = ch['due_date'].isoformat()
+        if ch:
+            cx.execute(f'update section set {",".join(f"{k}=?" for k in ch)} where id=?', (*ch.values(), sid))
+            log(cx, u['account'], 'section_assign', 'section', sid, ch)
+    return get_section(sid, u, meta_only=True)
+
+
+@r.get('/sections/{sid}')
+def get_section(sid: int, u=Depends(current_user), meta_only: bool = False):
+    cx = connect()
+    try:
+        rep, s = _section(cx, u, sid)
+        s['can'] = caps(u, S_ACTS, rep, s)
+        s['report'] = {'id': rep['id'], 'title': rep['title'], 'status': rep['status']}
+        if not meta_only:
+            need(s['can']['read'], 'admin 預設不看章節內容；請由專案經理或撰稿人開啟')
+            s['content'] = jl(row(cx, 'select content from section_version where section_id=? and ver=?', sid, s['current_ver'])['content'])
+        return s
+    finally:
+        cx.close()
+
+
+@r.put('/sections/{sid}/content')
+def save_content(sid: int, b: Content, u=Depends(current_user)):
+    if b.content.get('type') != 'doc' or b.milestone not in ('auto', 'manual'):
+        raise err(400, 'bad_content', '內容格式不正確')
+    with tx() as cx:
+        rep, s = _section(cx, u, sid)
+        need(can(u, 'section.edit', rep, s), '你不能編輯這一節（不是撰稿人或狀態不是草稿）')
+        if b.base_ver != s['current_ver']:
+            raise err(409, 'version_conflict', f'這一節已經有新版本（v{s["current_ver"]}），請重新載入')
+        last = row(cx, 'select hash from section_version where section_id=? and ver=?', sid, s['current_ver'])
+        if hashlib.sha256(jd(b.content).encode()).hexdigest() == last['hash']:
+            return {'ver': s['current_ver'], 'changed': False}
+        ver = s['current_ver'] + 1
+        _version(cx, sid, ver, b.content, b.milestone, u['account'])
+        cx.execute('update section set current_ver=? where id=?', (ver, sid))
+        log(cx, u['account'], 'section_save', 'section', sid, {'ver': ver, 'milestone': b.milestone})
+    return {'ver': ver, 'changed': True}
+
+
+@r.get('/sections/{sid}/versions')
+def versions(sid: int, u=Depends(current_user)):
+    cx = connect()
+    try:
+        rep, s = _section(cx, u, sid)
+        need(can(u, 'section.read', rep, s))
+        return rows(cx, 'select ver, milestone, created_by, created_at from section_version where section_id=? order by ver desc', sid)
+    finally:
+        cx.close()
+
+
+@r.get('/reports/{rid}/export.docx')
+def export(rid: int, request: Request, u=Depends(current_user)):
+    with tx() as cx:
+        rep = _report(cx, u, rid)
+        need(can(u, 'report.export', rep), '只有這份報告的專案經理可以匯出')
+        tpl = row(cx, 'select docx_path from template where id=?', rep['template_id'])
+        chs = rows(cx, 'select id, title from chapter where report_id=? order by seq', rid)
+        for c in chs:
+            c['sections'] = rows(cx, '''select s.title, s.kind, v.content from section s join section_version v
+                                        on v.section_id=s.id and v.ver=s.current_ver where s.chapter_id=? order by s.seq''', c['id'])
+            for s in c['sections']:
+                s['content'] = jl(s['content'])
+        log(cx, u['account'], 'report_export', 'report', rid, {'mode': 'draft'}, request.client and request.client.host)
+    data = build(tpl['docx_path'], rep, chs, draft_by=u['name'])
+    return Response(data, media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                    headers={'Content-Disposition': f"attachment; filename*=UTF-8''report-{rid}-draft.docx"})

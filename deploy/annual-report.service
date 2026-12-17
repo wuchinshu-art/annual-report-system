@@ -1,0 +1,13 @@
+[Unit]
+Description=年報編製系統
+After=network.target
+
+[Service]
+User=annual-report
+WorkingDirectory=/opt/annual-report/backend
+EnvironmentFile=/etc/annual-report.env
+ExecStart=/opt/annual-report/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

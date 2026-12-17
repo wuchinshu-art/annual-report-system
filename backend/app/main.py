@@ -1,0 +1,53 @@
+from contextlib import asynccontextmanager
+from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from . import auth, config, report_types, reports, templates, users
+from .db import connect, migrate
+
+
+@asynccontextmanager
+async def lifespan(_):
+    migrate()
+    yield
+
+
+app = FastAPI(title='年報編製系統', lifespan=lifespan)
+api = APIRouter(prefix='/api')
+for m in (auth, users, report_types, templates, reports):
+    api.include_router(m.r)
+
+
+@api.get('/health')
+def health():
+    cx = connect()
+    try:
+        cx.execute('select 1')
+        return {'ok': True, 'dev_login': config.AUTH_DEV}
+    finally:
+        cx.close()
+
+
+app.include_router(api)
+
+
+@app.exception_handler(HTTPException)
+async def http_error(_, e):
+    body = e.detail if isinstance(e.detail, dict) else {'error': 'http', 'message': str(e.detail)}
+    return JSONResponse(body, e.status_code)
+
+
+@app.exception_handler(RequestValidationError)
+async def bad_request(_, e):
+    return JSONResponse({'error': 'validation', 'message': '欄位不正確', 'detail': e.errors()}, 422)
+
+
+if config.FRONTEND_DIST.exists():   # 正式環境由 nginx 提供；開發時方便直接用 uvicorn 開
+    app.mount('/assets', StaticFiles(directory=config.FRONTEND_DIST / 'assets'), name='assets')
+
+    @app.get('/{path:path}', include_in_schema=False)
+    def spa(path: str):
+        if path.startswith('api/'):
+            return JSONResponse({'error': 'not_found', 'message': '找不到'}, 404)
+        return FileResponse(config.FRONTEND_DIST / 'index.html')

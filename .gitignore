@@ -1,0 +1,14 @@
+data/
+**/__pycache__/
+.venv/
+frontend/node_modules/
+frontend/dist/
+*:Zone.Identifier
+*.egg-info/
+.pytest_cache/
+*.db
+*.db-wal
+*.db-shm
+.env
+*.env
+!deploy/*.env.example
