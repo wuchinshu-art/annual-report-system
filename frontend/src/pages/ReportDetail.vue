@@ -49,7 +49,7 @@ load()
       <h2 class="font-bold">{{ c.title }}</h2>
       <p v-if="c.guide" class="text-xs text-slate-500 italic mb-1">{{ c.guide }}</p>
       <table class="w-full">
-        <thead><tr><th class="th w-12">代碼</th><th class="th">節</th><th class="th w-48">負責部門</th><th class="th w-40">撰稿人</th><th class="th w-36">截止日</th><th class="th w-20">狀態</th></tr></thead>
+        <thead><tr><th class="th w-12">代碼</th><th class="th">節</th><th class="th w-48">負責部門</th><th class="th w-40">撰稿人</th><th class="th w-40">審稿人</th><th class="th w-36">截止日</th><th class="th w-20">狀態</th></tr></thead>
         <tbody>
           <tr v-for="s in c.sections" :key="s.id">
             <td class="td text-slate-400">{{ s.code }}</td>
@@ -63,9 +63,11 @@ load()
               <td class="td"><input class="input" :value="s.dept_code" @change="assign(s, 'dept_code', ($event.target as HTMLInputElement).value)" /></td>
               <td class="td"><select class="input" :value="s.writer ?? ''" @change="assign(s, 'writer', ($event.target as HTMLSelectElement).value)">
                 <option value="">未指派</option><option v-for="u in users" :key="u.account" :value="u.account">{{ u.name }}</option></select></td>
+              <td class="td"><select class="input" :value="s.reviewer ?? ''" @change="assign(s, 'reviewer', ($event.target as HTMLSelectElement).value)">
+                <option value="">（直接由專案經理核可）</option><option v-for="u in users" :key="u.account" :value="u.account">{{ u.name }}</option></select></td>
               <td class="td"><input type="date" class="input" :value="s.due_date" @change="assign(s, 'due_date', ($event.target as HTMLInputElement).value)" /></td>
             </template>
-            <template v-else><td class="td">{{ s.dept_code }}</td><td class="td">{{ s.writer_name }}</td><td class="td">{{ s.due_date }}</td></template>
+            <template v-else><td class="td">{{ s.dept_code }}</td><td class="td">{{ s.writer_name }}</td><td class="td">{{ s.reviewer_name }}</td><td class="td">{{ s.due_date }}</td></template>
             <td class="td"><Badge :s="s.status" /></td>
           </tr>
         </tbody>

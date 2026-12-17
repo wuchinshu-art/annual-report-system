@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import Paragraph from '@tiptap/extension-paragraph'
@@ -9,11 +9,13 @@ import Table from '@tiptap/extension-table'
 import TableRow from '@tiptap/extension-table-row'
 import TableCell from '@tiptap/extension-table-cell'
 import TableHeader from '@tiptap/extension-table-header'
-import { api, fmt } from '../api'
+import { ApiError, api, fmt } from '../api'
+import { router } from '../router'
 import Badge from '../components/Badge.vue'
 
 const props = defineProps<{ id: string }>()
-const sec = ref<any>(null), versions = ref<any[]>([]), msg = ref(''), dirty = ref(false)
+const sec = ref<any>(null), versions = ref<any[]>([]), approvals = ref<any[]>([]), users = ref<any[]>([])
+const msg = ref(''), dirty = ref(false), note = ref(''), extraTo = ref('')
 // 範本的「填寫說明」「表格標題」段落樣式，匯出 Word 時對應同名樣式
 const StyledParagraph = Paragraph.extend({
   addAttributes: () => ({ style: { default: null, parseHTML: el => el.getAttribute('data-style'), renderHTML: a => a.style ? { 'data-style': a.style } : {} } }),
@@ -23,23 +25,55 @@ const editor = useEditor({
     TextAlign.configure({ types: ['heading', 'paragraph'] }), Table.configure({ resizable: false }), TableRow, TableHeader, TableCell],
   onUpdate: () => { dirty.value = true },
 })
+// 可以編輯 = 有權限，而且沒有別人持有編輯鎖
+const editable = computed(() => !!sec.value?.can.edit && (!sec.value.lock || sec.value.lock.mine))
+async function lock() {
+  try { sec.value.lock = (await api(`/sections/${props.id}/lock`, { method: 'POST' })).lock }
+  catch (e: any) { if (e instanceof ApiError && e.status === 423) await refreshMeta(); else throw e }
+  editor.value?.setEditable(editable.value)
+}
+async function refreshMeta() { Object.assign(sec.value, await api(`/sections/${props.id}?meta_only=true`)) }
 async function load() {
-  sec.value = await api(`/sections/${props.id}`)
+  try { sec.value = await api(`/sections/${props.id}`) }
+  catch (e: any) { if (e instanceof ApiError && e.status === 404) { router.push('/inbox'); return } throw e }
   editor.value?.commands.setContent(sec.value.content, false)
-  editor.value?.setEditable(sec.value.can.edit)
-  versions.value = await api(`/sections/${props.id}/versions`)
+  if (sec.value.can.edit && !sec.value.lock) await lock()
+  editor.value?.setEditable(editable.value)
+  ;[versions.value, approvals.value] = await Promise.all([api(`/sections/${props.id}/versions`), api(`/sections/${props.id}/approvals`)])
+  if (sec.value.can.approve && !users.value.length) users.value = await api('/users')
   dirty.value = false
 }
+async function act(path: string, body: any = {}, ok = '') {
+  msg.value = ''
+  try {
+    if (path === 'submit' && dirty.value) await save()
+    await api(`/sections/${props.id}/${path}`, { body: { comment: note.value || null, ...body } })
+    note.value = ''; extraTo.value = ''
+    msg.value = ok
+    await load()
+  } catch (e: any) { msg.value = e.message }
+}
+async function forceUnlock() {
+  if (!confirm(`${sec.value.lock.name} 正在編輯，強制解除會讓他尚未儲存的修改無法存檔。確定？`)) return
+  try { await api(`/sections/${props.id}/lock`, { method: 'DELETE' }); await load() } catch (e: any) { msg.value = e.message }
+}
+const ACTION: Record<string, string> = { approve: '核可', return: '退回' }
+const APPROVAL: Record<string, string> = { pending: '簽核中', approved: '已核可', returned: '已退回', cancelled: '已抽回' }
+const verNote = (ver: number) => approvals.value.filter(a => a.ver === ver).map(a => APPROVAL[a.status]).join('、')
 async function save(milestone = 'manual') {
   msg.value = ''
   try {
     const r = await api(`/sections/${props.id}/content`, { method: 'PUT', body: { base_ver: sec.value.current_ver, content: editor.value!.getJSON(), milestone } })
     msg.value = r.changed ? `已存成 v${r.ver}` : '內容沒有變更'
     await load()
-  } catch (e: any) { msg.value = e.message }
+  } catch (e: any) { msg.value = e.message; if (e instanceof ApiError && e.status === 423) { await refreshMeta(); editor.value?.setEditable(editable.value) } }
 }
-const timer = setInterval(() => dirty.value && sec.value?.can.edit && save('auto'), 5 * 60_000)
-onBeforeUnmount(() => { clearInterval(timer); editor.value?.destroy() })
+const timer = setInterval(() => dirty.value && editable.value && save('auto'), 5 * 60_000)
+// 開著編輯頁就續約編輯鎖（伺服器 15 分鐘沒續約自動失效）
+const beat = setInterval(() => sec.value?.lock?.mine && lock().catch(() => {}), 4 * 60_000)
+const release = () => { if (sec.value?.lock?.mine) fetch(`/api/sections/${props.id}/lock`, { method: 'DELETE', credentials: 'same-origin', keepalive: true }) }
+window.addEventListener('pagehide', release)
+onBeforeUnmount(() => { clearInterval(timer); clearInterval(beat); release(); window.removeEventListener('pagehide', release); editor.value?.destroy() })
 const cmd = () => editor.value!.chain().focus()
 load()
 </script>
@@ -52,7 +86,12 @@ load()
         <h1 class="text-lg font-bold">{{ sec.code }} {{ sec.title }} <Badge :s="sec.status" /></h1>
         <p v-if="sec.guide" class="text-xs text-slate-500 italic">{{ sec.guide }}</p>
       </div>
-      <div v-if="sec.can.edit && editor" class="flex flex-wrap gap-1 text-sm">
+      <div v-if="sec.lock && !sec.lock.mine" class="rounded border border-amber-300 bg-amber-50 p-2 text-sm flex items-center gap-2">
+        🔒 {{ sec.lock.name }}（{{ sec.lock.by }}）正在編輯這一節（{{ fmt(sec.lock.at) }} 起），目前唯讀。
+        <button class="btn-ghost ml-auto" @click="load">重新整理</button>
+        <button v-if="sec.can.unlock" class="btn-danger" @click="forceUnlock">強制解除</button>
+      </div>
+      <div v-if="editable && editor" class="flex flex-wrap gap-1 text-sm">
         <button class="btn-ghost" @click="cmd().toggleBold().run()"><b>B</b></button>
         <button class="btn-ghost" @click="cmd().toggleItalic().run()"><i>I</i></button>
         <button class="btn-ghost" @click="cmd().toggleUnderline().run()"><u>U</u></button>
@@ -66,15 +105,53 @@ load()
         <button class="btn-ghost" @click="cmd().deleteRow().run()">−列</button>
         <button class="btn ml-auto" :disabled="!dirty" @click="save()">儲存</button>
       </div>
-      <p v-else class="text-xs text-slate-500">唯讀：你不是這一節的撰稿人，或這一節不在草稿狀態。</p>
+      <p v-else-if="!sec.lock" class="text-xs text-slate-500">唯讀：{{ sec.status === 'draft' ? '你不是這一節的撰稿人' : sec.status === 'submitted' ? '送審中，退回或抽回後才能修改' : '已核可，專案經理重新開放後才能修改' }}。</p>
+      <div v-if="sec.can.submit || sec.can.approve || sec.can.withdraw || sec.can.reopen" class="card space-y-2">
+        <p v-if="sec.approval" class="text-sm">送審 v{{ sec.approval.ver }}，目前輪到 <b>{{ sec.approval.assignee_name }}</b>
+          <span v-if="sec.approval.proxy_for" class="text-amber-700">（你代理 {{ sec.approval.proxy_for }} 簽核）</span></p>
+        <textarea v-model="note" class="input" rows="2" :placeholder="sec.can.approve ? '簽核意見（退回時必填）' : '說明（選填）'"></textarea>
+        <div class="flex flex-wrap items-center gap-2">
+          <button v-if="sec.can.submit" class="btn" @click="act('submit', {}, '已送審')">送審</button>
+          <template v-if="sec.can.approve">
+            <button class="btn" @click="act('approve', {}, '已核可')">核可</button>
+            <button class="btn-danger" @click="act('return', {}, '已退回撰稿人')">退回</button>
+            <select v-model="extraTo" class="input w-48"><option value="">加簽給…</option>
+              <option v-for="x in users" :key="x.account" :value="x.account">{{ x.name }}（{{ x.account }}）</option></select>
+            <button class="btn-ghost" :disabled="!extraTo" @click="act('extra', { account: extraTo }, '已加簽')">加簽</button>
+          </template>
+          <button v-if="sec.can.withdraw" class="btn-ghost" @click="act('withdraw', {}, '已抽回')">抽回</button>
+          <button v-if="sec.can.reopen" class="btn-ghost" @click="act('reopen', {}, '已重新開放修改')">重新開放修改</button>
+        </div>
+        <p v-if="sec.can.submit" class="text-xs text-slate-500">送審路線：審稿人 → 專案經理；送審後不能修改，直到核可後重新開放、被退回或抽回。</p>
+      </div>
       <p v-if="msg" class="text-sm text-slate-600">{{ msg }}</p>
       <div class="card"><EditorContent :editor="editor" /></div>
     </div>
-    <aside class="card h-fit">
-      <h2 class="font-bold text-sm mb-2">版本（目前 v{{ sec.current_ver }}）</h2>
-      <ul class="text-xs space-y-1">
-        <li v-for="v in versions" :key="v.ver">v{{ v.ver }}・{{ { template: '範本', manual: '手動', auto: '自動' }[v.milestone as string] ?? v.milestone }}・{{ v.created_by }}<br /><span class="text-slate-400">{{ fmt(v.created_at) }}</span></li>
-      </ul>
+    <aside class="space-y-4">
+      <div class="card h-fit">
+        <h2 class="font-bold text-sm mb-2">版本（目前 v{{ sec.current_ver }}<template v-if="sec.approved_ver">・核可 v{{ sec.approved_ver }}</template>）</h2>
+        <ul class="text-xs space-y-1">
+          <li v-for="v in versions" :key="v.ver">v{{ v.ver }}・{{ { template: '範本', manual: '手動', auto: '自動' }[v.milestone as string] ?? v.milestone }}・{{ v.created_by }}
+            <span v-if="verNote(v.ver)" class="text-amber-700">・{{ verNote(v.ver) }}</span><br /><span class="text-slate-400">{{ fmt(v.created_at) }}</span></li>
+        </ul>
+      </div>
+      <div v-if="approvals.length" class="card h-fit">
+        <h2 class="font-bold text-sm mb-2">簽核紀錄</h2>
+        <div v-for="a in approvals" :key="a.id" class="text-xs mb-3">
+          <p class="font-medium">v{{ a.ver }} {{ APPROVAL[a.status] }}・{{ a.started_by_name }} 送審 {{ fmt(a.started_at) }}</p>
+          <p v-if="a.note" class="text-slate-500">「{{ a.note }}」</p>
+          <ul class="ml-2 border-l pl-2 space-y-0.5">
+            <li v-for="st in a.steps" :key="st.seq" :class="a.status === 'pending' && st.seq === a.cur_seq ? 'text-amber-700 font-medium' : ''">
+              {{ st.assignee_name ?? st.assignee }}<span v-if="st.kind === 'extra'">（加簽）</span>：
+              <template v-if="st.action">{{ ACTION[st.action] }}<span v-if="st.proxy_for">（{{ st.acted_by_name }} 代理）</span> {{ fmt(st.acted_at) }}
+                <span v-if="st.comment" class="block text-slate-500">「{{ st.comment }}」</span></template>
+              <template v-else-if="a.status === 'pending' && st.seq === a.cur_seq">待簽</template>
+              <template v-else-if="a.status === 'pending'">未到</template>
+              <template v-else>—</template>
+            </li>
+          </ul>
+        </div>
+      </div>
     </aside>
   </div>
 </template>

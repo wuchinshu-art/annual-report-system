@@ -20,6 +20,7 @@ MAX_PDF_PAGES = int(env('MAX_PDF_PAGES', '500'))
 MAX_DOCX_UNZIPPED_MB = int(env('MAX_DOCX_UNZIPPED_MB', '300'))
 CONVERT_TIMEOUT = float(env('CONVERT_TIMEOUT', '180'))
 BACKUP_KEEP = int(env('BACKUP_KEEP', '10'))       # migration 前自動備份保留份數
+LOCK_TTL_MIN = int(env('LOCK_TTL_MIN', '15'))     # 編輯鎖沒有續約多久後失效（分鐘）
 FRONTEND_DIST = Path(env('FRONTEND_DIST', Path(__file__).resolve().parents[2] / 'frontend' / 'dist'))
 
 if AUTH_DEV and APP_ENV == 'production':

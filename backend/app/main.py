@@ -3,7 +3,7 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from . import auth, config, report_types, reports, templates, users
+from . import approvals, auth, config, report_types, reports, templates, users
 from .db import connect, migrate
 
 
@@ -15,7 +15,7 @@ async def lifespan(_):
 
 app = FastAPI(title='年報編製系統', lifespan=lifespan)
 api = APIRouter(prefix='/api')
-for m in (auth, users, report_types, templates, reports):
+for m in (auth, users, report_types, templates, reports, approvals):
     api.include_router(m.r)
 
 

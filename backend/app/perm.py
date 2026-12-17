@@ -20,11 +20,21 @@ def can(u, action, report=None, section=None):
             return admin or (owner and report['status'] == 'drafting')
         case 'report.export':             # 草稿匯出含內容：只有專案經理
             return owner
-        case 'section.read':              # 草稿內容：專案經理與被指派者；admin 預設不看內容
-            return owner or assigned
-        case 'section.edit':
+        case 'section.read':              # 草稿內容：專案經理、被指派者、目前輪到的簽核人（含代理）
+            return owner or assigned or section.get('_approver', False)
+        case 'section.edit':              # 另外要沒有別人持有編輯鎖（在 API 檢查）
             return (owner or acct == section.get('writer')) and section['status'] == 'draft' \
                 and report['status'] in ('drafting', 'revising')
+        case 'section.submit':            # 送審：條件同編輯
+            return can(u, 'section.edit', report, section)
+        case 'section.approve':           # 核可／退回／加簽：目前關卡的簽核人或其代理人
+            return section['status'] == 'submitted' and section.get('_approver', False)
+        case 'section.withdraw':          # 抽回：送審人或專案經理
+            return section['status'] == 'submitted' and (owner or acct == section.get('_started_by'))
+        case 'section.reopen':            # 已核可的節重新開放修改
+            return owner and section['status'] == 'approved' and report['status'] in ('drafting', 'revising')
+        case 'section.unlock':            # 強制解除別人的編輯鎖
+            return admin or owner
     return False
 
 

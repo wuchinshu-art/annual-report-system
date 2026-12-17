@@ -8,12 +8,13 @@ from .auth import current_user
 from .db import connect, jd, jl, row, rows, tx
 from .errors import err, need
 from .export_docx import build
+from .flow import acting, current_step, lock_info, lock_live, now, open_approval, principals
 from .perm import caps, can
 from .report_types import names, require_active
 
 r = APIRouter()
 R_ACTS = ('report.view', 'report.manage', 'report.reassign', 'report.delete', 'report.export')
-S_ACTS = ('section.read', 'section.edit')
+S_ACTS = ('section.read', 'section.edit', 'section.submit', 'section.withdraw', 'section.reopen', 'section.unlock')
 
 
 class ReportIn(BaseModel):
@@ -49,16 +50,37 @@ def _report(cx, u, rid):
     if not rep:
         raise err(404, 'not_found', '找不到報告')
     rep['_assigned'] = bool(row(cx, 'select 1 from section s join chapter c on c.id=s.chapter_id '
-                                    'where c.report_id=? and ? in (s.writer, s.reviewer)', rid, u['account']))
+                                    'where c.report_id=? and ? in (s.writer, s.reviewer)', rid, u['account'])) \
+        or _approving(cx, u, rid)
     need(can(u, 'report.view', rep), '這份報告不是你的', 404, 'not_found')  # 不透露別人報告存在
     return rep
+
+
+def _approving(cx, u, rid):
+    """u（或 u 代理的人）是不是這份報告某一節目前關卡的簽核人。"""
+    who = principals(cx, u['account'])
+    return bool(row(cx, f'''select 1 from approval a join approval_step st on st.approval_id=a.id and st.seq=a.cur_seq and st.action is null
+                            join section s on s.id=a.target_id join chapter c on c.id=s.chapter_id
+                            where a.target_type='section' and a.status='pending' and c.report_id=?
+                              and st.assignee in ({",".join("?" * len(who))})''', rid, *who))
 
 
 def _section(cx, u, sid):
     s = row(cx, 'select s.*, c.report_id from section s join chapter c on c.id=s.chapter_id where s.id=?', sid)
     if not s:
         raise err(404, 'not_found', '找不到章節')
-    return _report(cx, u, s['report_id']), s
+    rep = _report(cx, u, s['report_id'])
+    a = open_approval(cx, sid)
+    s['_approval'] = a
+    s['_started_by'] = a and a['started_by']
+    s['_approver'], s['_proxy_for'] = acting(cx, u['account'], a and current_step(cx, a['id']))
+    return rep, s
+
+
+def _clean(s):
+    for k in [k for k in s if k.startswith('_')]:
+        s.pop(k)
+    return s
 
 
 def _pm(cx, account, u):
@@ -131,6 +153,14 @@ def create_report(b: ReportIn, request: Request, u=Depends(current_user)):
     return get_report(rid, u)
 
 
+def _hold_lock(cx, u, s):
+    """別人持有有效的鎖就擋下；否則（沒鎖、鎖過期、自己的鎖）由 u 取得或續約。"""
+    if lock_live(s) and s['lock_by'] != u['account']:
+        who = lock_info(cx, s, u['account'])
+        raise err(423, 'locked', f"{who['name']}（{who['by']}）正在編輯這一節，請稍後再試")
+    cx.execute('update section set lock_by=?, lock_at=? where id=?', (u['account'], now(), s['id']))
+
+
 def _version(cx, sid, ver, content, milestone, actor):
     c = jd(content)
     cx.execute('insert into section_version(section_id,ver,content,hash,milestone,created_by) values(?,?,?,?,?,?)',
@@ -182,6 +212,9 @@ def delete_report(rid: int, u=Depends(current_user)):
         need(can(u, 'report.delete', rep), '只有 admin，或草稿階段的專案經理可以刪除')
         if rep['status'] != 'drafting':
             raise err(409, 'bad_state', '已送核定或定版的報告不能刪除')
+        sids = f'select s.id from section s join chapter c on c.id=s.chapter_id where c.report_id={int(rid)}'
+        cx.execute(f"delete from approval_step where approval_id in (select id from approval where target_type='section' and target_id in ({sids}))")
+        cx.execute(f"delete from approval where target_type='section' and target_id in ({sids})")
         cx.execute('delete from report where id=?', (rid,))
         log(cx, u['account'], 'report_delete', 'report', rid, {'title': rep['title']})
     return {'ok': True}
@@ -210,8 +243,20 @@ def get_section(sid: int, u=Depends(current_user), meta_only: bool = False):
     cx = connect()
     try:
         rep, s = _section(cx, u, sid)
-        s['can'] = caps(u, S_ACTS, rep, s)
+        s['can'] = caps(u, S_ACTS + ('section.approve',), rep, s)
         s['report'] = {'id': rep['id'], 'title': rep['title'], 'status': rep['status']}
+        s['lock'] = lock_info(cx, s, u['account'])
+        a = s['_approval']
+        if a:
+            st = current_step(cx, a['id'])
+            who = st and row(cx, 'select name from app_user where account=?', st['assignee'])
+            s['approval'] = {'id': a['id'], 'ver': a['ver'], 'started_by': a['started_by'], 'started_at': a['started_at'],
+                             'assignee': st and st['assignee'], 'assignee_name': who and who['name'], 'proxy_for': s['_proxy_for']}
+        else:
+            s['approval'] = None
+        for k in ('lock_by', 'lock_at'):
+            s.pop(k)
+        _clean(s)
         if not meta_only:
             need(s['can']['read'], 'admin 預設不看章節內容；請由專案經理或撰稿人開啟')
             s['content'] = jl(row(cx, 'select content from section_version where section_id=? and ver=?', sid, s['current_ver'])['content'])
@@ -227,6 +272,7 @@ def save_content(sid: int, b: Content, u=Depends(current_user)):
     with tx() as cx:
         rep, s = _section(cx, u, sid)
         need(can(u, 'section.edit', rep, s), '你不能編輯這一節（不是撰稿人或狀態不是草稿）')
+        _hold_lock(cx, u, s)
         if b.base_ver != s['current_ver']:
             raise err(409, 'version_conflict', f'這一節已經有新版本（v{s["current_ver"]}），請重新載入')
         last = row(cx, 'select hash from section_version where section_id=? and ver=?', sid, s['current_ver'])

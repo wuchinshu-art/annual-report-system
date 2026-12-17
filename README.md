@@ -11,13 +11,14 @@
 - **admin**：帳號管理（建立帳號、設定／重設密碼、角色、部門／主管手動維護、停用）、範本（匯入、停用、看結構）、所有報告（看結構與進度、更換專案經理、刪除）、稽核紀錄。admin 預設**不看章節內容、不匯出**（照規劃文件：未公開年報內容只給專案經理與撰稿人）。
 - **專案經理**：用範本建立報告（每種報告每年一本）、改截止日、指派各節的部門、撰稿人、截止日、編輯內容、匯出 Word 草稿。
 - **章節編輯**：TipTap 編輯器（標題、清單、表格、粗斜底線），每次儲存產生一個不可修改的版本，版本不符回 409，內容沒變不產生新版本；每 5 分鐘有變更才自動存一次。
+- **章節簽核與編輯鎖**：撰稿人送審 → 審稿人 → 專案經理逐關核可，可退回、加簽、抽回，請假時由代理人簽；同一節同時只有一個人能編輯。左上「待簽」列出輪到你的章節。詳見下方〈章節簽核與編輯鎖〉。
 - **Word 匯出**：用匯入時的範本 .docx 保留封面與目錄，內文依樣式名稱重建，頁首加「草稿＋匯出人＋時間」，開檔時提示更新目錄。
 - **權限都在後端** `app/perm.py` 的 `can()`；API 回傳 `can` 欄位給前端決定按鈕。別人的報告一律回 404，不透露存在。
 - **稽核**：登入（含失敗、未開通、鎖定）、帳號與密碼變更（不記密碼）、範本變更、建立／修改／刪除報告、指派、存版本、匯出都寫入 `audit_log`；`audit_log` 與 `section_version` 由觸發器擋下修改與刪除。
 
 ## 還沒做（照開發計畫順序）
 
-編輯鎖、章節簽核（送審、核可、退回、加簽、代理）、Inbox、差異比對與還原、上傳財報 Word 的節、附件與圖片、整本核定與定版、修訂版、催簽信、每晚 AD 同步、每日備份腳本。
+差異比對與還原、簽核路線的管理畫面（目前要直接寫 `flow_def` 資料表）、上傳財報 Word 的節、附件與圖片、整本核定與定版、修訂版、催簽信、每晚 AD 同步、每日備份腳本。
 
 ## 一鍵啟動
 
@@ -66,6 +67,42 @@ npm run dev        # http://localhost:5173 ，/api 自動轉到 8000
 範本與報告都屬於一個「報告類型」，同一類型每年只能建立一本報告。預設有股東會年報（`agm`）、永續報告書（`esg`）、內部年度報告（`internal`），admin 可以在「範本」頁的〈報告類型〉新增（例如 `board_report` 董事會年度報告）、改名、加說明、調整順序、停用；還沒有範本與報告的類型可以刪除，已被用到的只能停用。停用的類型不能再匯入範本或建立報告，舊的範本與報告照常顯示。代碼（英文小寫、數字、底線，2–30 字）建立後不能改；改名稱會同步顯示在所有範本與報告上。
 
 API：`GET /api/report-types`（admin 看到全部，其他人只有啟用中的）、`POST /api/report-types`、`PUT /api/report-types/{code}`、`DELETE /api/report-types/{code}`（後三個只有 admin，寫入稽核 `report_type_*`）。資料表 `report_type`（migration `003_report_type.sql`；範本與報告改以外鍵參照，原本寫死的三種類型移到這張表）。
+
+## 章節簽核與編輯鎖
+
+**編輯鎖**：撰稿人或專案經理打開一節，就會取得這一節的編輯鎖；頁面開著時每 4 分鐘自動續約，離開頁面就釋放，超過 `LOCK_TTL_MIN`（預設 15 分鐘）沒續約自動失效（例如瀏覽器當掉）。別人打開時會看到「🔒 ○○ 正在編輯」並且只能看，存檔、送審都會被擋下（HTTP 423）。專案經理與 admin 可以「強制解除」（會確認，並記入稽核 `section_unlock_force`）。
+
+**簽核流程**：
+
+1. 專案經理在報告頁指派每一節的**審稿人**（可不指派）。
+2. 撰稿人（或專案經理）在章節頁按「送審」，可附說明；送審的是當下最新版本，送審前有未存的修改會先存。
+3. 預設路線是「審稿人 → 專案經理」；沒有審稿人就直接到專案經理。送審人自己是第一關時跳過那一關。
+4. 輪到的人在「待簽」看到這一節，打開後可以：
+   - **核可**：交給下一關；最後一關核可後，這一節變成「已核可」，記下核可版本（`approved_ver`）。
+   - **退回**：必須寫原因，這一節回到草稿。
+   - **加簽**：請另一位同仁先看（例如法務），他核可後再回到你這一關。加簽的人在輪到他時可以讀這一節。
+5. 送審中不能修改。送審人或專案經理可以「抽回」。已核可的節要再改，由專案經理按「重新開放修改」（保留上次核可的版本號）。
+
+章節頁右側有「簽核紀錄」，列出每次送審、每一關誰在何時核可或退回、意見與代理人。每個動作都寫入稽核紀錄（`section_submit`、`section_approve`、`section_return`、`section_extra`、`section_withdraw`、`section_reopen`）。
+
+**代理人**：上方「代理人」頁可以設定請假期間（含起訖兩天）由誰代簽，admin 可以替別人設定。代理期間，代理人的「待簽」會出現被代理人的待簽章節（標示「代理 ○○」）；簽核紀錄記下實際簽核人與被代理人。代理只限簽核，不能編輯被代理人負責的節。
+
+**自訂簽核路線**（目前沒有畫面，由 admin 直接寫資料庫）：`flow_def` 表中 `scope='section'` 的列，依「報告類型＋部門」找，找不到再用「報告類型＋不分部門（`dept_code` 為 null）」。`steps` 是帳號清單，可以用 `$reviewer`（該節審稿人）與 `$owner`（專案經理）代稱，例如：
+
+```sql
+insert into flow_def(report_type, scope, dept_code, steps)
+values ('agm', 'section', '財務部', '["$reviewer", "cfo", "$owner"]');
+```
+
+| 方法 | 路徑 | 誰可以 | 說明 |
+|---|---|---|---|
+| POST / DELETE | `/api/sections/{id}/lock` | 能編輯的人；強制解除限專案經理、admin | 取得或續約；釋放 |
+| POST | `/api/sections/{id}/submit` | 撰稿人、專案經理 | `{"comment"}` 送審 |
+| POST | `/api/sections/{id}/approve`、`/return`、`/extra` | 目前這一關的人或其代理人 | `{"comment"}`；退回必填意見；加簽另帶 `{"account"}` |
+| POST | `/api/sections/{id}/withdraw`、`/reopen` | 送審人或專案經理；重新開放限專案經理 | |
+| GET | `/api/sections/{id}/approvals` | 看得到內容的人 | 簽核紀錄 |
+| GET | `/api/inbox` | 登入者 | `todo` 待我簽（含代理）、`submitted` 我送審中的 |
+| GET / POST / DELETE | `/api/proxies`、`/api/proxies/{id}` | 本人；admin 可設定或刪除任何人的 | `{"proxy_account","start_date","end_date","account"?}` |
 
 ## 範本
 
@@ -266,11 +303,11 @@ python -m scripts.seed_test_data --agm-source ~/114年年報.pdf          # 股�
 cd backend && pytest
 ```
 
-涵蓋：範本解析（章節、表格、合併儲存格）、登入與角色、專案經理只看到自己的報告、admin 不能看內容與匯出、指派後撰稿人只能編自己的節、版本衝突與重複內容、admin 換專案經理與刪除、觸發器擋下版本與稽核的修改刪除、Word 匯出的標題與表格數；帳號管理（`tests/test_accounts.py`：未建立的帳號不能登入、只有 admin 能管帳號、本機密碼與強制改密碼、鎖定與重設、重設後登出、停用）；年報轉範本（`tests/test_convert.py`：Word 年報有／沒有標題樣式、不抄去年內容、表頭與財務表列名、左右欄表格、PDF 目錄換行條目、橫式文字轉正、多層表頭、頁碼註記、API 權限與檔案檢查）；快取標頭、migration 前備份、轉換限制（`tests/test_limits.py`：上傳大小、PDF 頁數、Word 解壓大小與壞檔、逾時、同時只轉一份）；測試資料腳本（`tests/test_seed.py`：空資料庫建出兩本報告、每節有撰稿人且已填、重跑不重複、系統密碼的撰稿人不被代登入）；報告類型（`tests/test_report_types.py`：只有 admin 能管、代碼檢查、新類型用於範本與報告、改名、停用、刪除限制、舊資料庫升級後資料與外鍵完整）。設定 `SAMPLE_REPORT_PDF=年報.pdf` 會多跑一次真實 PDF。
+涵蓋：範本解析（章節、表格、合併儲存格）、登入與角色、專案經理只看到自己的報告、admin 不能看內容與匯出、指派後撰稿人只能編自己的節、版本衝突與重複內容、admin 換專案經理與刪除、觸發器擋下版本與稽核的修改刪除、Word 匯出的標題與表格數；帳號管理（`tests/test_accounts.py`：未建立的帳號不能登入、只有 admin 能管帳號、本機密碼與強制改密碼、鎖定與重設、重設後登出、停用）；年報轉範本（`tests/test_convert.py`：Word 年報有／沒有標題樣式、不抄去年內容、表頭與財務表列名、左右欄表格、PDF 目錄換行條目、橫式文字轉正、多層表頭、頁碼註記、API 權限與檔案檢查）；快取標頭、migration 前備份、轉換限制（`tests/test_limits.py`：上傳大小、PDF 頁數、Word 解壓大小與壞檔、逾時、同時只轉一份）；測試資料腳本（`tests/test_seed.py`：空資料庫建出兩本報告、每節有撰稿人且已填、重跑不重複、系統密碼的撰稿人不被代登入）；章節簽核與編輯鎖（`tests/test_approvals.py`：送審到核可、退回要寫原因、抽回、重新開放、加簽、代理人與代理期間、跳過送審人自己、自訂路線、編輯鎖互斥／強制解除／逾時、刪除報告一併清除簽核）；報告類型（`tests/test_report_types.py`：只有 admin 能管、代碼檢查、新類型用於範本與報告、改名、停用、刪除限制、舊資料庫升級後資料與外鍵完整）。設定 `SAMPLE_REPORT_PDF=年報.pdf` 會多跑一次真實 PDF。
 
 ## 部署
 
-`deploy/` 有 systemd unit、環境變數範例與 nginx 設定。單一 uvicorn worker（所有寫入在同一程序），nginx 提供 `frontend/dist` 並把 `/api` 轉給 uvicorn。資料在 `DATA_DIR`（`app.db`、`templates/`），只給服務帳號讀寫。資料庫在啟動時依 `PRAGMA user_version` 自動跑 migration（`app/schema.sql` 為第 1 版，之後的放 `backend/migrations/`，目前有 `002_local_password.sql`、`003_report_type.sql`；migration 在外鍵檢查關閉下執行，commit 前做 `foreign_key_check`）。
+`deploy/` 有 systemd unit、環境變數範例與 nginx 設定。單一 uvicorn worker（所有寫入在同一程序），nginx 提供 `frontend/dist` 並把 `/api` 轉給 uvicorn。資料在 `DATA_DIR`（`app.db`、`templates/`），只給服務帳號讀寫。資料庫在啟動時依 `PRAGMA user_version` 自動跑 migration（`app/schema.sql` 為第 1 版，之後的放 `backend/migrations/`，目前有 `002_local_password.sql`、`003_report_type.sql`、`004_approval_note.sql`；migration 在外鍵檢查關閉下執行，commit 前做 `foreign_key_check`）。
 
 - **migration 前自動備份**：已有資料的資料庫要升級時，先用 SQLite 線上備份複製到資料庫旁的 `backups/`（檔名如 `app-v2-20261217-220133.db`，`v2` 是升級前的版本），只留最新 `BACKUP_KEEP` 份（預設 10）。升級出問題時，停服務後把備份檔複製回 `app.db` 即可。這不取代每日備份（尚未實作）。
 - **瀏覽器快取**：`index.html` 回 `Cache-Control: no-cache`（每次向伺服器確認，更新後不會卡在舊版畫面），`/assets/`（檔名含內容雜湊）回一年的 `immutable`，`/api/` 回 `no-store`。用 uvicorn 直接開時由程式設定，用 nginx 時由 `deploy/nginx.conf` 設定。
@@ -280,8 +317,8 @@ cd backend && pytest
 ```
 backend/app/   main.py config.py db.py schema.sql auth.py passwords.py perm.py audit.py errors.py
                users.py report_types.py templates.py template_import.py template_build.py report_convert.py
-               reports.py export_docx.py
-backend/migrations/   002_local_password.sql 003_report_type.sql
+               reports.py flow.py approvals.py export_docx.py
+backend/migrations/   002_local_password.sql 003_report_type.sql 004_approval_note.sql
 backend/scripts/import_template.py build_templates.py convert_report.py seed_test_data.py   backend/tests/
 frontend/src/  api.ts store.ts router.ts App.vue pages/ components/
 templates/     年報範本.docx 章節對照清單.xlsx

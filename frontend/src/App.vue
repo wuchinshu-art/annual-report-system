@@ -1,7 +1,14 @@
 <script setup lang="ts">
+import { ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { api } from './api'
 import { useAuth } from './store'
 import { router } from './router'
-const auth = useAuth()
+const auth = useAuth(), route = useRoute(), todo = ref(0)
+// 換頁時更新待簽數量
+watch(() => [route.fullPath, auth.me?.account], async () => {
+  todo.value = auth.me && !auth.me.must_change_pw ? (await api('/inbox').catch(() => ({ todo: [] }))).todo.length : 0
+}, { immediate: true })
 const logout = async () => { await auth.logout(); router.push('/login') }
 </script>
 
@@ -11,6 +18,8 @@ const logout = async () => { await auth.logout(); router.push('/login') }
     <nav class="max-w-6xl mx-auto flex items-center gap-4 px-4 py-2 text-sm">
       <RouterLink to="/" class="font-bold">年報編製系統</RouterLink>
       <RouterLink to="/" class="hover:underline">報告</RouterLink>
+      <RouterLink to="/inbox" class="hover:underline">待簽<span v-if="todo" class="ml-1 rounded-full bg-red-600 text-white px-1.5 text-xs">{{ todo }}</span></RouterLink>
+      <RouterLink to="/account/proxies" class="hover:underline">代理人</RouterLink>
       <template v-if="auth.isAdmin">
         <RouterLink to="/admin/users" class="hover:underline">帳號管理</RouterLink>
         <RouterLink to="/admin/templates" class="hover:underline">範本</RouterLink>
