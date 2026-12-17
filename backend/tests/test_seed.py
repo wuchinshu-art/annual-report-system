@@ -38,3 +38,20 @@ def test_seed_skips_password_writers(login, raw):
     assert 'test.hr' not in savers and 'testpm' in savers
     assert cx.execute('''select count(*) from section s join chapter c on c.id=s.chapter_id
                          where c.report_id=? and s.writer='test.hr' and s.current_ver=2''', (ids[0],)).fetchone()[0] == 3
+
+
+def test_seed_reviewers_and_approvals(login, raw):
+    ids = seed_test_data.main(['--only', 'agm', '--approvals'])
+    cx = raw()
+    secs = dict(cx.execute('''select s.code, s.status || '/' || s.writer || '/' || s.reviewer from section s
+                              join chapter c on c.id=s.chapter_id where c.report_id=?''', (ids[0],)).fetchall())
+    assert all(v.split('/')[1] != v.split('/')[2] for v in secs.values())   # 審稿人不是撰稿人
+    assert secs['1.1'].startswith('approved') and secs['4.4'].startswith('approved')
+    assert secs['5.1'].startswith('submitted') and secs['2.1'].startswith('submitted') and secs['4.6'].startswith('submitted')
+    assert [t['code'] for t in login('testpm').get('/api/inbox').json()['todo']] == ['5.1', '2.1']
+    assert [t['code'] for t in login('test.governance').get('/api/inbox').json()['todo']] == ['4.6']
+    assert cx.execute('select count(*) from proxy').fetchone()[0] == 0
+    # 重跑不重複送審
+    n = cx.execute('select count(*) from approval').fetchone()[0]
+    seed_test_data.main(['--only', 'agm', '--approvals'])
+    assert cx.execute('select count(*) from approval').fetchone()[0] == n == 6

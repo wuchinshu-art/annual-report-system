@@ -7,6 +7,7 @@
   python -m scripts.seed_test_data                         # 兩本都建
   python -m scripts.seed_test_data --only internal         # 只建內部年度報告
   python -m scripts.seed_test_data --agm-source ~/114年年報.pdf   # 股東會年報範本改由去年年報 PDF／Word 轉換
+  python -m scripts.seed_test_data --approvals             # 另外在股東會年報跑一輪簽核（核可、退回、加簽、代理、待簽）
 
 - 透過系統 API（FastAPI TestClient，在本程序內呼叫）操作，權限檢查與稽核紀錄都和網頁操作一樣。
 - 用開發用假登入（AUTH_DEV=1）代各帳號登入，所以 APP_ENV=production 時會拒絕執行。需要 dev 套件 httpx。
@@ -36,6 +37,10 @@ USERS = {  # 部門 → (帳號, 姓名)
     '環安部': ('test.ehs', '高環安（測試）'),
 }
 FALLBACK_DEPT = '財會部'
+REVIEWERS = {  # 報告 → (預設審稿人, {部門: 審稿人})；審稿人不與撰稿人同一人
+    'internal': ('test.ceo', {'財會部': 'test.audit', '總經理室': 'test.planning'}),
+    'agm': ('test.governance', {'財會部': 'test.audit', '公司治理主管': 'test.legal'}),
+}
 
 REPORTS = {
     'internal': {'type': 'internal', 'year': 2026, 'title': '【測試】2026 年內部年度報告', 'due': '2027-01-31',
@@ -287,6 +292,9 @@ def seed_report(app, admin, pm, kind, cfg, agm_source):
             writer = USERS.get(s['dept_code'] or '', USERS[FALLBACK_DEPT])[0]
             if s['writer'] != writer:
                 pm('PUT', f"/sections/{s['id']}/assign", {'writer': writer, 'due_date': cfg['section_due']})
+            if not s['reviewer']:
+                default, by_dept = REVIEWERS[kind]
+                pm('PUT', f"/sections/{s['id']}/assign", {'reviewer': by_dept.get(s['dept_code'] or '', default)})
             if s['kind'] == 'upload' or s['current_ver'] > 1:
                 continue
             if writer not in sessions:
@@ -300,9 +308,76 @@ def seed_report(app, admin, pm, kind, cfg, agm_source):
                  {'base_ver': cur['current_ver'], 'content': fill(kind, s['code'], cur['content']), 'milestone': 'manual'})
             filled += 1
     n = sum(len(c['sections']) for c in rep['chapters'])
-    print(f'  {len(rep["chapters"])} 章、{n} 節已指派；本次填入 {filled} 節' +
+    print(f'  {len(rep["chapters"])} 章、{n} 節已指派撰稿人與審稿人；本次填入 {filled} 節' +
           (f'（{"、".join(by_pm)} 的撰稿人無法代為登入，由 {PM[0]} 代填）' if by_pm else ''))
     return rep['id']
+
+
+def seed_approvals(app, pm, rid):
+    """在報告 rid 跑一輪簽核，留下各種狀態給畫面看；已經有簽核紀錄的節不再跑。"""
+    from datetime import date
+    print('■ 簽核流程')
+    secs = {s['code']: s for c in pm('GET', f'/reports/{rid}')['chapters'] for s in c['sections']}
+    who = {}
+
+    def as_(acct):
+        if acct not in who:
+            who[acct] = Api(app, acct)
+            if not who[acct].ok:
+                raise SystemExit(f'{acct} 登不進去（停用或已設系統密碼），無法跑簽核示範')
+        return who[acct]
+
+    def run(code, label, steps):
+        s = secs.get(code)
+        if not s:
+            return print(f'  {code} 不存在，略過')
+        if pm('GET', f"/sections/{s['id']}/approvals"):
+            return print(f'  {code} 已有簽核紀錄，略過')
+        for acct, action, body in steps:
+            as_(acct)('POST', f"/sections/{s['id']}/{action}", body)
+        st = pm('GET', f"/sections/{s['id']}?meta_only=true")
+        at = st['approval'] and f"，目前在 {st['approval']['assignee_name']}"
+        print(f"  {code} {s['title']}：{label} → {st['status']}{at or ''}")
+        return s
+
+    def w(code):
+        return secs[code]['writer']
+
+    def rv(code):
+        return secs[code]['reviewer']
+
+    # 1. 一路核可
+    run('1.1', '送審 → 審稿人核可 → 專案經理核可',
+        [(w('1.1'), 'submit', {'comment': '致股東報告書初稿，請審閱'}), (rv('1.1'), 'approve', {'comment': '內容完整'}),
+         (PM[0], 'approve', {'comment': '同意'})])
+    # 2. 退回 → 修改 → 再送 → 核可
+    s = secs.get('4.4')
+    if s and not pm('GET', f"/sections/{s['id']}/approvals"):
+        run('4.4', '送審 → 審稿人退回',
+            [(w('4.4'), 'submit', {}), (rv('4.4'), 'return', {'comment': '請補上今年溫室氣體排放量與去年比較（測試）'})])
+        writer = as_(w('4.4'))
+        cur = writer('GET', f"/sections/{s['id']}")
+        cur['content']['content'].append({'type': 'paragraph', 'content': [{'type': 'text',
+                                          'text': '依審稿意見補充：本年度溫室氣體排放量較去年減少 4.2%。（測試資料）'}]})
+        writer('PUT', f"/sections/{s['id']}/content", {'base_ver': cur['current_ver'], 'content': cur['content'], 'milestone': 'manual'})
+        writer('POST', f"/sections/{s['id']}/submit", {'comment': '已依意見補充'})
+        as_(rv('4.4'))('POST', f"/sections/{s['id']}/approve", {'comment': '已補充，同意'})
+        pm('POST', f"/sections/{s['id']}/approve", {})
+        print(f"  4.4 {s['title']}：修改後再送審 → 審稿人核可 → 專案經理核可 → approved")
+    # 3. 加簽：審稿人請法務先看，之後回到審稿人，再到專案經理（停在專案經理待簽）
+    run('5.1', '送審 → 審稿人加簽法務 → 法務核可 → 審稿人核可',
+        [(w('5.1'), 'submit', {}), (rv('5.1'), 'extra', {'account': 'test.legal', 'comment': '請法務確認重大訴訟揭露'}),
+         ('test.legal', 'approve', {'comment': '揭露適當'}), (rv('5.1'), 'approve', {})])
+    # 4. 代理：審稿人今天請假，由法務代簽（停在專案經理待簽）；示範完取消代理設定
+    s = secs.get('2.1')
+    if s and not pm('GET', f"/sections/{s['id']}/approvals"):
+        today = date.today().isoformat()
+        p = as_(rv('2.1'))('POST', '/proxies', {'proxy_account': 'test.legal', 'start_date': today, 'end_date': today})
+        run('2.1', f'送審 → test.legal 代理 {rv("2.1")} 核可',
+            [(w('2.1'), 'submit', {}), ('test.legal', 'approve', {'comment': '代理核可'})])
+        as_(rv('2.1'))('DELETE', f"/proxies/{p['id']}")
+    # 5. 留在審稿人待簽
+    run('4.6', '送審（留在審稿人待簽）', [(w('4.6'), 'submit', {'comment': '資安章節請審'})])
 
 
 def main(argv=None):
@@ -310,6 +385,7 @@ def main(argv=None):
     ap.add_argument('--only', choices=list(REPORTS), help='只建其中一本')
     ap.add_argument('--agm-source', help='股東會年報範本改由這份去年年報（.pdf／.docx）轉換；預設用 templates/年報範本.docx')
     ap.add_argument('--admin', default='admin', help='用哪個 admin 帳號操作（預設 admin）')
+    ap.add_argument('--approvals', action='store_true', help='在股東會年報跑一輪簽核（核可、退回、加簽、代理、待簽）')
     a = ap.parse_args(argv)
     random.seed(2027)
     from app import config
@@ -326,7 +402,10 @@ def main(argv=None):
         pm = Api(app, PM[0])
         if not pm.ok:
             raise SystemExit(f'{PM[0]} 登不進去（可能已設系統密碼或停用）')
-        ids = [seed_report(app, admin, pm, k, cfg, a.agm_source) for k, cfg in REPORTS.items() if not a.only or a.only == k]
+        kinds = [k for k in REPORTS if not a.only or a.only == k]
+        ids = [seed_report(app, admin, pm, k, REPORTS[k], a.agm_source) for k in kinds]
+        if a.approvals and 'agm' in kinds:
+            seed_approvals(app, pm, ids[kinds.index('agm')])
     print('完成。用', PM[0], '登入可看到報告', '、'.join(f'#{i}' for i in ids))
     return ids
 
