@@ -13,6 +13,7 @@ from .db import connect, jl, row, rows, tx
 from .errors import err, need
 from .flow import (approval_history, cancel_approval, current_step, lock_info, now, principals, route_accounts,
                    start_approval, step_approve, step_extra, step_return)
+from .notify import queue, section_label
 from .perm import can
 from .reports import _hold_lock, _section, _user
 
@@ -56,6 +57,18 @@ def _route(cx, rep, s, submitter):
     return out
 
 
+def _say(u, b, text):
+    c = _comment(b)
+    return [text] + ([f'意見：{c}'] if c else [])
+
+
+def _to_current(cx, rep, s, aid, u, event, lines):
+    """通知目前這一關的簽核人（含今天的代理人）。"""
+    st = current_step(cx, aid)
+    if st:
+        queue(cx, event, [st['assignee']], f'待簽：{section_label(s, rep)}', lines, f"/sections/{s['id']}", u['account'], with_proxies=True)
+
+
 def _result(cx, sid):
     """動作後的狀態。不再檢查讀取權限：代理人或加簽人簽完後就看不到這一節了。"""
     s = row(cx, 'select id, status, current_ver, approved_ver from section where id=?', sid)
@@ -91,6 +104,7 @@ def submit(sid: int, b: Note, request: Request, u=Depends(current_user)):
         steps = _route(cx, rep, s, u['account'])
         aid = start_approval(cx, 'section', sid, s['current_ver'], u['account'], _comment(b), steps)
         cx.execute("update section set status='submitted', lock_by=null, lock_at=null where id=?", (sid,))
+        _to_current(cx, rep, s, aid, u, 'submit', _say(u, b, f"{u['name']} 送審「{section_label(s, rep)}」（v{s['current_ver']}），請簽核。"))
         log(cx, u['account'], 'section_submit', 'section', sid, {'approval': aid, 'ver': s['current_ver'], 'route': steps, 'comment': _comment(b)}, _ip(request))
         return _result(cx, sid)
 
@@ -109,6 +123,10 @@ def approve(sid: int, b: Note, request: Request, u=Depends(current_user)):
         final = step_approve(cx, a, st, u['account'], s['_proxy_for'], _comment(b))
         if final:
             cx.execute("update section set status='approved', approved_ver=? where id=?", (a['ver'], sid))
+            queue(cx, 'approved', [a['started_by'], s['writer']], f'已核可：{section_label(s, rep)}',
+                  _say(u, b, f"「{section_label(s, rep)}」（v{a['ver']}）已完成簽核，最後由 {u['name']} 核可。"), f'/sections/{sid}', u['account'])
+        else:
+            _to_current(cx, rep, s, a['id'], u, 'next', _say(u, b, f"{u['name']} 已核可「{section_label(s, rep)}」（v{a['ver']}），輪到你簽核。"))
         log(cx, u['account'], 'section_approve', 'section', sid,
             {'approval': a['id'], 'seq': st['seq'], 'proxy_for': s['_proxy_for'], 'final': final, 'comment': _comment(b)}, _ip(request))
         return _result(cx, sid)
@@ -121,6 +139,8 @@ def return_(sid: int, b: Note, request: Request, u=Depends(current_user)):
         rep, s, a, st = _act_ctx(cx, u, sid)
         step_return(cx, a, st, u['account'], s['_proxy_for'], _comment(b))
         cx.execute("update section set status='draft' where id=?", (sid,))
+        queue(cx, 'returned', [a['started_by'], s['writer']], f'退回：{section_label(s, rep)}',
+              [f"{u['name']} 退回「{section_label(s, rep)}」（v{a['ver']}），請修改後再送審。", f'退回原因：{_comment(b)}'], f'/sections/{sid}', u['account'])
         log(cx, u['account'], 'section_return', 'section', sid,
             {'approval': a['id'], 'seq': st['seq'], 'proxy_for': s['_proxy_for'], 'comment': _comment(b)}, _ip(request))
         return _result(cx, sid)
@@ -136,6 +156,7 @@ def extra(sid: int, b: Extra, request: Request, u=Depends(current_user)):
         if acct == st['assignee']:
             raise err(400, 'bad_user', '加簽對象不能是目前這一關的簽核人')
         step_extra(cx, a, st, acct, _comment(b))
+        _to_current(cx, rep, s, a['id'], u, 'extra', _say(u, b, f"{u['name']} 請你加簽「{section_label(s, rep)}」（v{a['ver']}），你核可後會回到原本這一關。"))
         log(cx, u['account'], 'section_extra', 'section', sid,
             {'approval': a['id'], 'before': st['assignee'], 'extra': acct, 'proxy_for': s['_proxy_for'], 'comment': _comment(b)}, _ip(request))
         return _result(cx, sid)
@@ -147,7 +168,11 @@ def withdraw(sid: int, b: Note, request: Request, u=Depends(current_user)):
         rep, s = _section(cx, u, sid)
         need(can(u, 'section.withdraw', rep, s), '只有送審人或專案經理可以抽回')
         a = s['_approval']
+        st = current_step(cx, a['id'])
         cancel_approval(cx, a)
+        if st:
+            queue(cx, 'withdrawn', [st['assignee']], f'已抽回：{section_label(s, rep)}',
+                  [f"{u['name']} 已抽回「{section_label(s, rep)}」，不必再簽核。"], f'/sections/{sid}', u['account'], with_proxies=True)
         cx.execute("update section set status='draft' where id=?", (sid,))
         log(cx, u['account'], 'section_withdraw', 'section', sid, {'approval': a['id'], 'comment': _comment(b)}, _ip(request))
         return _result(cx, sid)

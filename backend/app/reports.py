@@ -10,12 +10,13 @@ from .errors import err, need
 from .diff import diff
 from .export_docx import build
 from .files import attachment_path
+from .notify import queue, section_label
 from .flow import acting, current_step, lock_info, lock_live, now, open_approval, principals
 from .perm import caps, can
 from .report_types import names, require_active
 
 r = APIRouter()
-R_ACTS = ('report.view', 'report.manage', 'report.reassign', 'report.delete', 'report.export', 'report.submit', 'report.withdraw')
+R_ACTS = ('report.view', 'report.manage', 'report.reassign', 'report.delete', 'report.export', 'report.submit', 'report.withdraw', 'report.revise', 'report.cancel_revision')
 S_ACTS = ('section.read', 'section.edit', 'section.submit', 'section.withdraw', 'section.reopen', 'section.unlock', 'section.attach')
 
 
@@ -255,6 +256,12 @@ def assign(sid: int, b: Assign, u=Depends(current_user)):
         if ch:
             cx.execute(f'update section set {",".join(f"{k}=?" for k in ch)} where id=?', (*ch.values(), sid))
             log(cx, u['account'], 'section_assign', 'section', sid, ch)
+            due = ch.get('due_date', s['due_date'])
+            for k, role in (('writer', '撰稿人'), ('reviewer', '審稿人')):
+                if ch.get(k) and ch[k] != s[k]:
+                    queue(cx, 'assign', [ch[k]], f'指派{role}：{section_label(s, rep)}',
+                          [f'{u["name"]} 指派你擔任「{section_label(s, rep)}」的{role}。',
+                           f'截止日：{due}' if due else '截止日：未設定'], f'/sections/{sid}', actor=u['account'])
     return get_section(sid, u, meta_only=True)
 
 

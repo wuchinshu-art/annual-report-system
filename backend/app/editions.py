@@ -5,6 +5,8 @@
 2. 整本核定的路線：flow_def (報告類型, 'edition')；沒有設定時預設「專案經理的主管」。核可、退回、加簽、代理同章節簽核。
 3. 最後一關核可：版次定版（frozen_at，之後由觸發器擋下任何修改），報告與各節變成「已定版」。
 4. 退回或抽回：報告回到撰稿中（定版後的修訂則回到修訂中）；各節仍是已核可，要改的由專案經理重新開放。
+5. 修訂版：定版後專案經理「開始修訂」→ 報告變成修訂中，各節仍凍結；只重新開放要改的節，改完核可後再送核定，
+   定版成下一個版次（v2…），之前的定版保留可下載。還沒改任何節時可以「取消修訂」回到定版。
 """
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -17,6 +19,7 @@ from .errors import err, need
 from .files import attachment_path, store
 from .flow import (acting, approval_history, cancel_approval, current_step, now, principals, route_accounts,
                    start_approval, step_approve, step_extra, step_return)
+from .notify import queue
 from .perm import can
 from .reports import _report, _user, build_report
 
@@ -59,15 +62,26 @@ def route(cx, rep, submitter):
 
 
 def _not_ready(cx, rid):
-    """還沒核可（或核可後又改過）的節。"""
+    """還沒核可（或核可後又改過）的節；修訂時沒有重新開放的節（仍凍結）算好了。"""
     return rows(cx, '''select s.code, s.title, s.status from section s join chapter c on c.id=s.chapter_id
-                       where c.report_id=? and not (s.status='approved' and s.approved_ver=s.current_ver)
+                       where c.report_id=? and not (s.status in ('approved','frozen') and s.approved_ver=s.current_ver)
                        order by c.seq, s.seq''', rid)
 
 
 def _open(cx, rid):
     return row(cx, '''select a.*, e.label, e.report_id from approval a join edition e on e.id=a.target_id
                       where a.target_type='edition' and a.status='pending' and e.report_id=?''', rid)
+
+
+def _to_current(cx, rep, aid, u, event, lines):
+    st = current_step(cx, aid)
+    if st:
+        queue(cx, event, [st['assignee']], f"待核定：{rep['title']}", lines, f"/reports/{rep['id']}", u['account'], with_proxies=True)
+
+
+def _say(b, text):
+    c = _comment(b)
+    return [text] + ([f'意見：{c}'] if c else [])
 
 
 def _back_status(cx, rid):
@@ -126,6 +140,8 @@ def submit(rid: int, b: Note, request: Request, u=Depends(current_user)):
                          (rid, label, jd({str(k): v for k, v in vers.items()}), sha)).lastrowid
         aid = start_approval(cx, 'edition', eid, n, u['account'], _comment(b), steps)
         cx.execute("update report set status='approving' where id=?", (rid,))
+        _to_current(cx, rep, aid, u, 'edition_submit',
+                    _say(b, f"{u['name']} 將「{rep['title']}」（{label}）送核定，請下載 Word 審閱後核定。"))
         log(cx, u['account'], 'report_submit', 'report', rid,
             {'edition': eid, 'label': label, 'approval': aid, 'route': steps, 'comment': _comment(b)}, _ip(request))
     return editions(rid, u)
@@ -153,6 +169,10 @@ def approve(eid: int, b: Note, request: Request, u=Depends(current_user)):
             cx.execute("update report set status='frozen' where id=?", (rep['id'],))
             cx.execute("update section set status='frozen', lock_by=null, lock_at=null where chapter_id in (select id from chapter where report_id=?)",
                        (rep['id'],))
+            queue(cx, 'edition_frozen', [rep['owner'], a['started_by']], f"已定版：{rep['title']}（{e['label']}）",
+                  _say(b, f"「{rep['title']}」{e['label']} 已完成核定並定版，最後由 {u['name']} 核可。"), f"/reports/{rep['id']}", u['account'])
+        else:
+            _to_current(cx, rep, a['id'], u, 'edition_next', _say(b, f"{u['name']} 已核可「{rep['title']}」（{e['label']}），輪到你核定。"))
         log(cx, u['account'], 'edition_approve', 'report', rep['id'],
             {'edition': eid, 'label': e['label'], 'seq': st['seq'], 'proxy_for': proxy, 'final': final, 'comment': _comment(b)}, _ip(request))
         rid = rep['id']
@@ -166,6 +186,9 @@ def return_(eid: int, b: Note, request: Request, u=Depends(current_user)):
         rep, e, a, st, proxy = _act(cx, u, eid)
         step_return(cx, a, st, u['account'], proxy, _comment(b))
         cx.execute('update report set status=? where id=?', (_back_status(cx, rep['id']), rep['id']))
+        queue(cx, 'edition_returned', [rep['owner'], a['started_by']], f"退回：{rep['title']}（{e['label']}）",
+              [f"{u['name']} 退回「{rep['title']}」（{e['label']}）。請重新開放要修改的節，改完核可後再送核定。", f'退回原因：{_comment(b)}'],
+              f"/reports/{rep['id']}", u['account'])
         log(cx, u['account'], 'edition_return', 'report', rep['id'],
             {'edition': eid, 'label': e['label'], 'seq': st['seq'], 'proxy_for': proxy, 'comment': _comment(b)}, _ip(request))
         rid = rep['id']
@@ -181,6 +204,7 @@ def extra(eid: int, b: Extra, request: Request, u=Depends(current_user)):
         if acct == st['assignee']:
             raise err(400, 'bad_user', '加簽對象不能是目前這一關的簽核人')
         step_extra(cx, a, st, acct, _comment(b))
+        _to_current(cx, rep, a['id'], u, 'edition_extra', _say(b, f"{u['name']} 請你加簽「{rep['title']}」（{e['label']}），你核可後會回到原本這一關。"))
         log(cx, u['account'], 'edition_extra', 'report', rep['id'],
             {'edition': eid, 'label': e['label'], 'before': st['assignee'], 'extra': acct, 'proxy_for': proxy, 'comment': _comment(b)}, _ip(request))
         rid = rep['id']
@@ -193,7 +217,11 @@ def withdraw(rid: int, b: Note, request: Request, u=Depends(current_user)):
         rep = _report(cx, u, rid)
         need(can(u, 'report.withdraw', rep), '只有專案經理可以抽回核定中的報告')
         a = _open(cx, rid)
+        st = current_step(cx, a['id'])
         cancel_approval(cx, a)
+        if st:
+            queue(cx, 'edition_withdrawn', [st['assignee']], f"已抽回：{rep['title']}（{a['label']}）",
+                  [f"{u['name']} 已抽回「{rep['title']}」（{a['label']}），不必再核定。"], f'/reports/{rid}', u['account'], with_proxies=True)
         cx.execute('update report set status=? where id=?', (_back_status(cx, rid), rid))
         log(cx, u['account'], 'report_withdraw', 'report', rid, {'edition': a['target_id'], 'label': a['label'], 'comment': _comment(b)}, _ip(request))
     return editions(rid, u)
@@ -241,3 +269,37 @@ def document(eid: int, request: Request, u=Depends(current_user)):
     name = f"{rep['title']}-{e['label']}{'' if e['frozen_at'] else '-核定中'}.docx"
     return FileResponse(attachment_path(e['docx_sha256']), media_type=DOCX_MIME,
                         headers={'Content-Disposition': f"attachment; filename*=UTF-8''{quote(name)}"})
+
+
+# ---- 修訂版 ----
+
+@r.post('/reports/{rid}/revise')
+def revise(rid: int, b: Note, request: Request, u=Depends(current_user)):
+    """定版後開始修訂：報告變成修訂中，各節仍凍結，要改的節由專案經理逐節重新開放。"""
+    with tx() as cx:
+        rep = _report(cx, u, rid)
+        need(can(u, 'report.revise', rep), '只有專案經理可以修訂已定版的報告')
+        last = row(cx, 'select label from edition where report_id=? and frozen_at is not null order by id desc limit 1', rid)
+        cx.execute("update report set status='revising' where id=?", (rid,))
+        log(cx, u['account'], 'report_revise', 'report', rid, {'from': last and last['label'], 'comment': _comment(b)}, _ip(request))
+    return editions(rid, u)
+
+
+@r.post('/reports/{rid}/revise/cancel')
+def cancel_revision(rid: int, request: Request, u=Depends(current_user)):
+    """還沒改任何節時取消修訂，回到上一次定版。"""
+    with tx() as cx:
+        rep = _report(cx, u, rid)
+        need(can(u, 'report.cancel_revision', rep), '只有修訂中的報告可以取消修訂')
+        last = row(cx, 'select label, section_vers from edition where report_id=? and frozen_at is not null order by id desc limit 1', rid)
+        vers = jl(last['section_vers'])
+        changed = [x for x in rows(cx, '''select s.id, s.code, s.title, s.current_ver, s.status from section s join chapter c on c.id=s.chapter_id
+                                         where c.report_id=?''', rid)
+                   if x['status'] not in ('frozen', 'approved') or x['current_ver'] != vers.get(str(x['id']))]
+        if changed:
+            raise err(409, 'changed', f'已經有 {len(changed)} 節重新開放或修改過（' +
+                      '、'.join(f"{x['code'] or ''} {x['title']}".strip() for x in changed[:5]) + '），不能取消修訂；改完請照常送核定')
+        cx.execute("update section set status='frozen' where chapter_id in (select id from chapter where report_id=?)", (rid,))
+        cx.execute("update report set status='frozen' where id=?", (rid,))
+        log(cx, u['account'], 'report_revise_cancel', 'report', rid, {'back_to': last['label']}, _ip(request))
+    return editions(rid, u)

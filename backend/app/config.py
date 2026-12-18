@@ -22,6 +22,17 @@ MAX_IMAGE_MB = int(env('MAX_IMAGE_MB', '10'))        # 內文圖片大小上限
 CONVERT_TIMEOUT = float(env('CONVERT_TIMEOUT', '180'))
 BACKUP_KEEP = int(env('BACKUP_KEEP', '10'))       # migration 前自動備份保留份數
 LOCK_TTL_MIN = int(env('LOCK_TTL_MIN', '15'))     # 編輯鎖沒有續約多久後失效（分鐘）
+# 郵件通知（指派、送審、每一關往下呈、退回、核可、定版）；SMTP_HOST 空白時只排入佇列不寄出
+SMTP_HOST = env('SMTP_HOST', '')                  # notes-smtp.etron.com.tw
+SMTP_PORT = int(env('SMTP_PORT', '25'))
+SMTP_STARTTLS = env('SMTP_STARTTLS', '0') == '1'
+MAIL_FROM = env('MAIL_FROM', '')                  # 寄件人，例如 annual-report@etron.com.tw
+MAIL_INTERVAL = int(env('MAIL_INTERVAL', '30'))   # 背景寄信每幾秒檢查一次
+MAIL_MAX_ATTEMPTS = int(env('MAIL_MAX_ATTEMPTS', '5'))
+APP_URL = env('APP_URL', '')                      # 通知信裡的連結開頭，例如 https://annual-report.etron.com.tw；空白時用使用者連線的網址
+# 每日備份（scripts/backup.py）
+BACKUP_DIR = Path(env('BACKUP_DIR', DATA_DIR / 'daily-backups'))
+BACKUP_DAYS = int(env('BACKUP_DAYS', '30'))       # 保留幾份每日備份
 FRONTEND_DIST = Path(env('FRONTEND_DIST', Path(__file__).resolve().parents[2] / 'frontend' / 'dist'))
 
 if AUTH_DEV and APP_ENV == 'production':

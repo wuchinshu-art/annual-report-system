@@ -26,6 +26,15 @@ async function edAct(path: string, body: any = {}, ok = '') {
 const ED_STATUS: Record<string, string> = { pending: '核定中', approved: '已核定', returned: '已退回', cancelled: '已抽回' }
 const ACTION: Record<string, string> = { approve: '核可', return: '退回' }
 const frozen = () => ed.value?.editions.find((e: any) => e.frozen_at)
+async function revise() {
+  if (!confirm(`開始修訂「${rep.value.title}」？\n報告變成修訂中，各節仍維持定版內容；請只重新開放要修改的節，改完核可後再送核定，定版成下一個版次。目前的定版 ${frozen()?.label ?? ''} 會保留。`)) return
+  await edAct(`/reports/${rep.value.id}/revise`, {}, '已開始修訂：請在要修改的節按「重新開放修改」')
+}
+async function cancelRevision() {
+  if (!confirm(`取消修訂，回到定版 ${frozen()?.label ?? ''}？`)) return
+  msg.value = ''
+  try { await api(`/reports/${rep.value.id}/revise/cancel`, { method: 'POST' }); msg.value = '已取消修訂'; await load() } catch (e: any) { msg.value = e.message }
+}
 async function act(fn: () => Promise<any>, ok = '已儲存') {
   msg.value = ''
   try { await fn(); msg.value = ok; await load() } catch (e: any) { msg.value = e.message }
@@ -62,7 +71,12 @@ load()
       <h2 class="font-bold">整本核定與定版</h2>
       <p v-if="rep.status === 'frozen' && frozen()" class="rounded bg-blue-50 border border-blue-200 p-2">
         已定版 <b>{{ frozen().label }}</b>（{{ fmt(frozen().frozen_at) }}），各節已凍結，不能再修改。
-        <a v-if="frozen().can_download" class="btn ml-2" :href="`/api/editions/${frozen().id}/document.docx`">下載定版 Word</a></p>
+        <a v-if="frozen().can_download" class="btn ml-2" :href="`/api/editions/${frozen().id}/document.docx`">下載定版 Word</a>
+        <button v-if="rep.can.revise" class="btn-ghost ml-2" @click="revise">開始修訂</button></p>
+      <p v-if="rep.status === 'revising'" class="rounded bg-purple-50 border border-purple-200 p-2">
+        修訂中（上次定版 <b>{{ frozen()?.label }}</b>）。在要修改的節按「重新開放修改」，改完核可後送核定，定版成下一個版次。
+        <a v-if="frozen()?.can_download" class="text-blue-700 hover:underline ml-1" :href="`/api/editions/${frozen().id}/document.docx`">下載 {{ frozen()?.label }}</a>
+        <button v-if="rep.can.cancel_revision" class="btn-ghost ml-2" @click="cancelRevision">取消修訂</button></p>
       <template v-if="ed.current">
         <p>{{ ed.current.label }} 核定中，目前輪到 <b>{{ ed.current.assignee_name ?? ed.current.assignee }}</b>
           <span v-if="ed.current.proxy_for" class="text-amber-700">（你代理 {{ ed.current.proxy_for }} 核定）</span>。

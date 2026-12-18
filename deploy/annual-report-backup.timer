@@ -1,0 +1,10 @@
+[Unit]
+Description=每天 02:30 備份年報編製系統
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

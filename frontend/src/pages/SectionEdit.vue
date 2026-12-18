@@ -222,7 +222,7 @@ load()
         <input ref="imageInput" type="file" accept="image/png,image/jpeg,image/gif" multiple class="hidden" @change="pickImage" />
         <button class="btn ml-auto" :disabled="!dirty" @click="save()">儲存</button>
       </div>
-      <p v-else-if="!sec.lock && !editable" class="text-xs text-slate-500">唯讀：{{ sec.status === 'draft' ? '你不是這一節的撰稿人' : sec.status === 'submitted' ? '送審中，退回或抽回後才能修改' : '已核可，專案經理重新開放後才能修改' }}。</p>
+      <p v-else-if="!sec.lock && !editable" class="text-xs text-slate-500">唯讀：{{ sec.status === 'draft' ? '你不是這一節的撰稿人' : sec.status === 'submitted' ? '送審中，退回或抽回後才能修改' : sec.status === 'frozen' ? '已定版；要修改請專案經理在報告頁「開始修訂」後重新開放這一節' : '已核可，專案經理重新開放後才能修改' }}。</p>
       <div v-if="sec.can.submit || sec.can.approve || sec.can.withdraw || sec.can.reopen" class="card space-y-2">
         <p v-if="sec.approval" class="text-sm">送審 v{{ sec.approval.ver }}，目前輪到 <b>{{ sec.approval.assignee_name }}</b>
           <span v-if="sec.approval.proxy_for" class="text-amber-700">（你代理 {{ sec.approval.proxy_for }} 簽核）</span></p>

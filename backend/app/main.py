@@ -1,21 +1,26 @@
+import threading
 from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from . import approvals, attachments, auth, config, editions, flows, report_types, reports, section_files, templates, users
+from . import approvals, attachments, auth, config, editions, flows, notify, report_types, reports, section_files, templates, users
 from .db import connect, migrate
 
 
 @asynccontextmanager
 async def lifespan(_):
     migrate()
+    stop = threading.Event()
+    if config.SMTP_HOST:                     # 背景寄通知信
+        threading.Thread(target=notify.run_worker, args=(stop,), name='mail', daemon=True).start()
     yield
+    stop.set()
 
 
 app = FastAPI(title='年報編製系統', lifespan=lifespan)
 api = APIRouter(prefix='/api')
-for m in (auth, users, report_types, templates, reports, section_files, attachments, approvals, editions, flows):
+for m in (auth, users, report_types, templates, reports, section_files, attachments, approvals, editions, flows, notify):
     api.include_router(m.r)
 
 
@@ -50,6 +55,7 @@ IMMUTABLE = 'public, max-age=31536000, immutable'
 
 @app.middleware('http')
 async def cache_headers(request, call_next):
+    notify.BASE_URL.set(str(request.base_url))      # 通知信連結（沒設定 APP_URL 時）
     resp = await call_next(request)
     if request.url.path.startswith('/assets/') and resp.status_code == 200:
         resp.headers['Cache-Control'] = IMMUTABLE

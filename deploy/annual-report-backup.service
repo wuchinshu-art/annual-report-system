@@ -1,0 +1,9 @@
+[Unit]
+Description=年報編製系統每日備份（資料庫、範本、上傳檔案）
+
+[Service]
+Type=oneshot
+User=annual-report
+WorkingDirectory=/opt/annual-report/backend
+EnvironmentFile=/etc/annual-report.env
+ExecStart=/opt/annual-report/backend/.venv/bin/python -m scripts.backup
