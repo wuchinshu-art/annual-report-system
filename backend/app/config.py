@@ -30,6 +30,8 @@ MAIL_FROM = env('MAIL_FROM', '')                  # 寄件人，例如 annual-re
 MAIL_INTERVAL = int(env('MAIL_INTERVAL', '30'))   # 背景寄信每幾秒檢查一次
 MAIL_MAX_ATTEMPTS = int(env('MAIL_MAX_ATTEMPTS', '5'))
 APP_URL = env('APP_URL', '')                      # 通知信裡的連結開頭，例如 https://annual-report.etron.com.tw；空白時用使用者連線的網址
+REMINDER_HOUR = int(env('REMINDER_HOUR', '8'))           # 截止日提醒：每天幾點以後寄（台北時間）
+REMINDER_DAYS_BEFORE = int(env('REMINDER_DAYS_BEFORE', '3'))  # 截止前幾天開始提醒
 # 每日備份（scripts/backup.py）
 BACKUP_DIR = Path(env('BACKUP_DIR', DATA_DIR / 'daily-backups'))
 BACKUP_DAYS = int(env('BACKUP_DAYS', '30'))       # 保留幾份每日備份

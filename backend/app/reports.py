@@ -8,6 +8,7 @@ from .auth import current_user
 from .db import connect, jd, jl, row, rows, tx
 from .errors import err, need
 from .diff import diff
+from .carry import carry_content, last_frozen, load_source, match
 from .export_docx import build
 from .files import attachment_path
 from .notify import queue, section_label
@@ -26,6 +27,7 @@ class ReportIn(BaseModel):
     title: str | None = None
     due_date: date | None = None
     owner: str | None = None
+    prev_report_id: int | None = None      # 以這份報告最後一次定版的內容當底稿
 
 
 class ReportPatch(BaseModel):
@@ -152,18 +154,32 @@ def create_report(b: ReportIn, request: Request, u=Depends(current_user)):
         if row(cx, 'select 1 from report where report_type=? and year=?', t['report_type'], b.year):
             raise err(409, 'duplicate', f'{b.year} 年的{tname}已經建立過')
         title = b.title or f'{b.year} 年{tname}'
-        rid = cx.execute('insert into report(report_type,year,title,template_id,owner,due_date) values(?,?,?,?,?,?)',
-                         (t['report_type'], b.year, title, t['id'], owner, b.due_date and b.due_date.isoformat())).lastrowid
+        src = b.prev_report_id and load_source(cx, u, b.prev_report_id, t['report_type'], b.year)
+        rid = cx.execute('insert into report(report_type,year,title,template_id,owner,due_date,prev_report_id) values(?,?,?,?,?,?,?)',
+                         (t['report_type'], b.year, title, t['id'], owner, b.due_date and b.due_date.isoformat(), b.prev_report_id)).lastrowid
+        carried, missing = 0, []
         for ci, ch in enumerate(jl(t['structure']), 1):
             cid = cx.execute('insert into chapter(report_id,seq,title,guide) values(?,?,?,?)',
                              (rid, ci, ch['title'], ch['guide'])).lastrowid
             for si, s in enumerate(ch['sections'], 1):
-                sid = cx.execute('insert into section(chapter_id,seq,code,title,guide,kind,dept_code,current_ver) values(?,?,?,?,?,?,?,1)',
-                                 (cid, si, s['code'], s['title'], s['guide'], s['kind'], s['dept'])).lastrowid
-                _version(cx, sid, 1, s['content'], 'template', u['account'])
-        log(cx, u['account'], 'report_create', 'report', rid, {'title': title, 'owner': owner, 'template_id': t['id']},
-            request.client and request.client.host)
-    return get_report(rid, u)
+                m = src and match(src, ch['title'], s)
+                sid = cx.execute('insert into section(chapter_id,seq,code,title,guide,kind,dept_code,current_ver,prev_section_id) values(?,?,?,?,?,?,?,1,?)',
+                                 (cid, si, s['code'], s['title'], s['guide'], s['kind'], s['dept'], m and m['id'])).lastrowid
+                if m:
+                    _version(cx, sid, 1, carry_content(cx, m['content'], m['id'], sid, u['account']), 'carry', u['account'])
+                    carried += 1
+                else:
+                    _version(cx, sid, 1, s['content'], 'template', u['account'])
+                    if src and s['kind'] == 'rich':
+                        missing.append(f"{s['code'] or ''} {s['title']}".strip())
+        detail = {'title': title, 'owner': owner, 'template_id': t['id']}
+        if src:
+            detail['carry'] = {'from': b.prev_report_id, 'edition': src['edition'], 'sections': carried, 'missing': missing}
+        log(cx, u['account'], 'report_create', 'report', rid, detail, request.client and request.client.host)
+    out = get_report(rid, u)
+    if src:
+        out['carry'] = {'from_title': src['report']['title'], 'edition': src['edition'], 'sections': carried, 'missing': missing}
+    return out
 
 
 def _hold_lock(cx, u, s):
@@ -398,6 +414,29 @@ def build_report(cx, rep, vers=None, draft_by=None):
     images = {x['sha256']: attachment_path(x['sha256']) for x in rows(cx, '''select distinct sa.sha256 from section_attachment sa
               join section s on s.id=sa.section_id join chapter c on c.id=s.chapter_id where c.report_id=? and sa.kind='image' ''', rep['id'])}
     return build(tpl['docx_path'], rep, chs, draft_by=draft_by, images=images)
+
+
+@r.get('/sections/{sid}/diff-prev')
+def diff_prev(sid: int, u=Depends(current_user)):
+    """與去年（沿用來源）最後一次定版的內容比較。"""
+    cx = connect()
+    try:
+        rep, s = _section(cx, u, sid)
+        need(can(u, 'section.read', rep, s))
+        p = s['prev_section_id'] and row(cx, '''select s.id, s.title, c.report_id, r.title report_title from section s
+                                                 join chapter c on c.id=s.chapter_id join report r on r.id=c.report_id where s.id=?''', s['prev_section_id'])
+        ed = p and last_frozen(cx, p['report_id'])
+        pv = ed and jl(ed['section_vers']).get(str(p['id']))
+        old = pv and row(cx, 'select content, created_by, created_at from section_version where section_id=? and ver=?', p['id'], pv)
+        if not old:
+            raise err(404, 'not_found', '這一節沒有可比較的去年內容')
+        cur = row(cx, 'select ver, content, created_by, created_at from section_version where section_id=? and ver=?', sid, s['current_ver'])
+        out = diff(jl(old['content']), jl(cur['content']))
+        out['a'] = {'ver': None, 'label': f"去年定版（{p['report_title']} {ed['label']}）", 'created_by': old['created_by'], 'created_at': ed['frozen_at']}
+        out['b'] = {k: cur[k] for k in ('ver', 'created_by', 'created_at')}
+        return out
+    finally:
+        cx.close()
 
 
 @r.get('/reports/{rid}/export.docx')

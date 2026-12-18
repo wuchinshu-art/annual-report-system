@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { ApiError, api, fmt } from '../api'
+import { ApiError, api, dueClass, fmt } from '../api'
+import { useRoute } from 'vue-router'
 import { useAuth } from '../store'
 import { router } from '../router'
 import Badge from '../components/Badge.vue'
 const props = defineProps<{ id: string }>()
 const auth = useAuth(), rep = ref<any>(null), users = ref<any[]>([]), msg = ref(''), owner = ref('')
 const ed = ref<any>(null), note = ref(''), extraTo = ref('')
+msg.value = (useRoute().query.carried as string) ?? ''
 async function load() {
   try { rep.value = await api(`/reports/${props.id}`) }
   catch (e: any) { if (e instanceof ApiError && e.status === 404) { router.push('/inbox'); return } throw e }
@@ -146,9 +148,9 @@ load()
                 <option value="">未指派</option><option v-for="u in users" :key="u.account" :value="u.account">{{ u.name }}</option></select></td>
               <td class="td"><select class="input" :value="s.reviewer ?? ''" @change="assign(s, 'reviewer', ($event.target as HTMLSelectElement).value)">
                 <option value="">（直接由專案經理核可）</option><option v-for="u in users" :key="u.account" :value="u.account">{{ u.name }}</option></select></td>
-              <td class="td"><input type="date" class="input" :value="s.due_date" @change="assign(s, 'due_date', ($event.target as HTMLInputElement).value)" /></td>
+              <td class="td"><input type="date" class="input" :class="dueClass(s.due_date, s.status)" :value="s.due_date" @change="assign(s, 'due_date', ($event.target as HTMLInputElement).value)" /></td>
             </template>
-            <template v-else><td class="td">{{ s.dept_code }}</td><td class="td">{{ s.writer_name }}</td><td class="td">{{ s.reviewer_name }}</td><td class="td">{{ s.due_date }}</td></template>
+            <template v-else><td class="td">{{ s.dept_code }}</td><td class="td">{{ s.writer_name }}</td><td class="td">{{ s.reviewer_name }}</td><td class="td" :class="dueClass(s.due_date, s.status)">{{ s.due_date }}</td></template>
             <td class="td"><Badge :s="s.status" /></td>
           </tr>
         </tbody>

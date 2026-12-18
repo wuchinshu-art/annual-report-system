@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { api, fmt } from '../api'
+import { api, dueClass, fmt } from '../api'
 const box = ref<any>(null)
 api('/inbox').then(r => (box.value = r))
 </script>
@@ -32,7 +32,7 @@ api('/inbox').then(r => (box.value = r))
               <span v-if="t.kind === 'extra'" class="ml-1 text-xs text-purple-700">加簽</span>
               <span v-if="t.proxy_for" class="ml-1 text-xs text-amber-700">代理 {{ t.proxy_for }}</span></td>
             <td class="td">{{ t.dept_code }}</td><td class="td">{{ t.started_by_name }}</td>
-            <td class="td text-xs">{{ fmt(t.started_at) }}</td><td class="td">{{ t.due_date }}</td>
+            <td class="td text-xs">{{ fmt(t.started_at) }}</td><td class="td" :class="dueClass(t.due_date, 'submitted')">{{ t.due_date }}</td>
           </tr>
         </tbody>
       </table>

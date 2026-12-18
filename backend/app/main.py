@@ -4,7 +4,7 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from . import approvals, attachments, auth, config, editions, flows, notify, report_types, reports, section_files, templates, users
+from . import approvals, attachments, auth, config, editions, flows, notify, reminders, report_types, reports, section_files, templates, users
 from .db import connect, migrate
 
 
@@ -12,8 +12,8 @@ from .db import connect, migrate
 async def lifespan(_):
     migrate()
     stop = threading.Event()
-    if config.SMTP_HOST:                     # 背景寄通知信
-        threading.Thread(target=notify.run_worker, args=(stop,), name='mail', daemon=True).start()
+    if config.SMTP_HOST:                     # 背景：每天的截止提醒、寄通知信
+        threading.Thread(target=notify.run_worker, args=(stop, reminders.maybe_run), name='mail', daemon=True).start()
     yield
     stop.set()
 

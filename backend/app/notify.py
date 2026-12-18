@@ -111,8 +111,13 @@ def send_pending(limit=50):
     return sent, failed
 
 
-def run_worker(stop: threading.Event):
+def run_worker(stop: threading.Event, daily=None):
     while not stop.is_set():
+        try:
+            if daily:
+                daily()
+        except Exception:
+            log.exception('每日提醒失敗')
         try:
             send_pending()
         except Exception:

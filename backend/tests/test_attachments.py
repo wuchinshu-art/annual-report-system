@@ -153,3 +153,30 @@ def test_delete_report_with_attachments(world, rep):
     _att(world['carol'], sid)
     _img(world['carol'], sid, png())
     assert world['alice'].delete(f'/api/reports/{rep["id"]}').status_code == 200
+
+
+def test_export_images_in_cells_and_lists(world, rep):
+    alice, carol = world['alice'], world['carol']
+    sid = _setup(world, rep)
+    a = _img(carol, sid, png(300, 200, (0, 0, 255))).json()['src']
+    b = _img(carol, sid, png(2000, 100, (0, 255, 0))).json()['src']
+    cell = lambda *c: {'type': 'tableCell', 'content': list(c)}
+    doc = D({'type': 'table', 'content': [{'type': 'tableRow', 'content': [
+                cell(P('圖一'), IMG(a), {'type': 'bulletList', 'content': [{'type': 'listItem', 'content': [P('格內清單')]}]}),
+                cell(IMG(b))]}]},
+            {'type': 'bulletList', 'content': [{'type': 'listItem', 'content': [P('清單項目'), IMG(a)]}]})
+    cur = carol.get(f'/api/sections/{sid}').json()
+    assert carol.put(f'/api/sections/{sid}/content', json={'base_ver': cur['current_ver'], 'content': doc}).status_code == 200
+    carol.delete(f'/api/sections/{sid}/lock')
+    out = alice.get(f'/api/reports/{rep["id"]}/export.docx').content
+    from docx import Document
+    d = Document(io.BytesIO(out))
+    sec = d.sections[-1]
+    usable = sec.page_width - sec.left_margin - sec.right_margin
+    shapes = d.inline_shapes
+    assert len(shapes) == 3                                                    # 格內 2 張、清單裡 1 張
+    assert all(shapes[i].width <= usable // 2 + 1 for i in (0, 1))            # 格內的圖不超過欄寬（兩欄各半）
+    assert shapes[0].width < shapes[2].width <= usable                        # 清單裡的圖用版面寬度
+    xml = zipfile.ZipFile(io.BytesIO(out)).read('word/document.xml').decode()
+    assert any('• 格內清單' in c.text for t in d.tables for r in t.rows for c in r.cells)
+    assert '清單項目' in xml and '［圖片無法匯出］' not in xml

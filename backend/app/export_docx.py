@@ -36,7 +36,7 @@ def _para(doc, n, style='Normal'):
     _runs(p, n.get('content'))
 
 
-def _table(doc, n):
+def _table(doc, n, images=None):
     trs = n.get('content', [])
     span = lambda c, k: c.get('attrs', {}).get(k, 1) or 1
     ncols = max(sum(span(c, 'colspan') for c in tr['content']) for tr in trs)
@@ -52,32 +52,65 @@ def _table(doc, n):
                 break
             used |= {(r, k) for r in range(ri, ri + rs) for k in range(ci, ci + cs)}
             cell = t.cell(ri, ci).merge(t.cell(ri + rs - 1, ci + cs - 1)) if cs > 1 or rs > 1 else t.cell(ri, ci)
-            paras = [x for x in c.get('content', []) if x['type'] == 'paragraph'] or [{}]
-            for i, x in enumerate(paras):
-                p = cell.paragraphs[0] if i == 0 else cell.add_paragraph()
+            first = [True]
+
+            def para(first=first):
+                p = cell.paragraphs[0] if first[0] else cell.add_paragraph()
+                first[0] = False
                 p.style = _style(doc, '表格內文')
-                _runs(p, x.get('content'))
-                if c['type'] == 'tableHeader':
-                    for r in p.runs:
-                        r.bold = True
+                return p
+            _cell(para, c.get('content', []), images, _usable(doc) * cs // ncols, c['type'] == 'tableHeader')
+            if first[0]:
+                para()
             ci += cs
+
+
+def _cell(para, nodes, images, width, header, bullet=''):
+    """儲存格裡的內容：段落、標題、清單（加項目符號）、圖片（不超過欄寬）。"""
+    for x in nodes:
+        t = x.get('type')
+        if t in ('paragraph', 'heading'):
+            p = para()
+            if bullet:
+                p.add_run(bullet)
+            _runs(p, x.get('content'))
+            if header or t == 'heading':
+                for r in p.runs:
+                    r.bold = True
+        elif t == 'image':
+            p = para()
+            if not _picture(p, x, images, width):
+                p.add_run('［圖片無法匯出］')
+        elif t in ('bulletList', 'orderedList'):
+            for i, li in enumerate(x.get('content', []), 1):
+                _cell(para, li.get('content', []), images, width, header, '• ' if t == 'bulletList' else f'{i}. ')
+        elif x.get('content'):
+            _cell(para, x['content'], images, width, header, bullet)
 
 
 IMAGE_SRC = re.compile(r'/images/([0-9a-f]{64})$')
 
 
-def _image(doc, n, images):
-    """圖片置中，寬度不超過版面（原圖較小就用原尺寸）。只放這份報告上傳過的圖。"""
-    m = IMAGE_SRC.search((n.get('attrs') or {}).get('src') or '')
-    path = m and images.get(m[1])
-    if not (path and path.is_file()):
-        doc.add_paragraph('［圖片無法匯出］')
-        return
+def _usable(doc):
     sec = doc.sections[-1]
-    usable = sec.page_width - sec.left_margin - sec.right_margin
-    p = doc.add_paragraph()
+    return sec.page_width - sec.left_margin - sec.right_margin
+
+
+def _picture(p, n, images, width):
+    """在段落 p 放圖（置中、寬度不超過 width；原圖較小就用原尺寸）。只放這份報告上傳過的圖；放不了回 False。"""
+    m = IMAGE_SRC.search((n.get('attrs') or {}).get('src') or '')
+    path = m and (images or {}).get(m[1])
+    if not (path and path.is_file()):
+        return False
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p.add_run().add_picture(str(path), width=min(Image.from_file(str(path)).width, usable))
+    p.add_run().add_picture(str(path), width=min(Image.from_file(str(path)).width, width))
+    return True
+
+
+def _image(doc, n, images):
+    p = doc.add_paragraph()
+    if not _picture(p, n, images, _usable(doc)):
+        p.add_run('［圖片無法匯出］')
 
 
 def _blocks(doc, nodes, list_level=0, images=None):
@@ -94,9 +127,14 @@ def _blocks(doc, nodes, list_level=0, images=None):
                 style = base + (f' {list_level + 1}' if list_level else '')
                 for li in n.get('content', []):
                     for x in li.get('content', []):
-                        _blocks(doc, [x], list_level + 1, images) if x['type'].endswith('List') else _para(doc, x, style)
+                        if x['type'].endswith('List'):
+                            _blocks(doc, [x], list_level + 1, images)
+                        elif x['type'] == 'image':
+                            _image(doc, x, images)
+                        else:
+                            _para(doc, x, style)
             case 'table':
-                _table(doc, n)
+                _table(doc, n, images)
             case 'blockquote':
                 _blocks(doc, n.get('content', []), images=images)
 

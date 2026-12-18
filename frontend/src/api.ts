@@ -26,3 +26,11 @@ export const STATUS: Record<string, [string, string]> = {
   revising: ['修訂中', 'bg-purple-100 text-purple-700'],
 }
 export const fmt = (s?: string | null) => s ? new Date(s).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false }) : ''
+
+/** 截止日標色：還沒送審或核可的節，逾期紅、3 天內（含今天）黃。 */
+export function dueClass(due?: string | null, status?: string) {
+  if (!due || (status && !['draft', 'submitted'].includes(status))) return ''
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' })
+  const days = (Date.parse(due) - Date.parse(today)) / 86400000
+  return days < 0 ? 'text-red-600 font-medium' : days <= 3 ? 'text-amber-600 font-medium' : ''
+}
