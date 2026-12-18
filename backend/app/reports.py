@@ -39,6 +39,11 @@ class Assign(BaseModel):
     due_date: date | None = None
 
 
+class Restore(BaseModel):
+    ver: int
+    base_ver: int
+
+
 class Content(BaseModel):
     base_ver: int
     content: dict
@@ -162,10 +167,10 @@ def _hold_lock(cx, u, s):
     cx.execute('update section set lock_by=?, lock_at=? where id=?', (u['account'], now(), s['id']))
 
 
-def _version(cx, sid, ver, content, milestone, actor):
+def _version(cx, sid, ver, content, milestone, actor, restored_from=None):
     c = jd(content)
-    cx.execute('insert into section_version(section_id,ver,content,hash,milestone,created_by) values(?,?,?,?,?,?)',
-               (sid, ver, c, hashlib.sha256(c.encode()).hexdigest(), milestone, actor))
+    cx.execute('insert into section_version(section_id,ver,content,hash,milestone,created_by,restored_from) values(?,?,?,?,?,?,?)',
+               (sid, ver, c, hashlib.sha256(c.encode()).hexdigest(), milestone, actor, restored_from))
 
 
 @r.get('/reports/{rid}')
@@ -286,13 +291,35 @@ def save_content(sid: int, b: Content, u=Depends(current_user)):
     return {'ver': ver, 'changed': True}
 
 
+@r.post('/sections/{sid}/restore')
+def restore(sid: int, b: Restore, u=Depends(current_user)):
+    """把舊版內容存成新的一版（不改寫歷史）；條件同編輯。"""
+    with tx() as cx:
+        rep, s = _section(cx, u, sid)
+        need(can(u, 'section.edit', rep, s), '你不能編輯這一節（不是撰稿人或狀態不是草稿）')
+        _hold_lock(cx, u, s)
+        if b.base_ver != s['current_ver']:
+            raise err(409, 'version_conflict', f'這一節已經有新版本（v{s["current_ver"]}），請重新載入')
+        old = row(cx, 'select content, hash from section_version where section_id=? and ver=?', sid, b.ver)
+        if not old:
+            raise err(404, 'not_found', f'沒有第 {b.ver} 版')
+        last = row(cx, 'select hash from section_version where section_id=? and ver=?', sid, s['current_ver'])
+        if old['hash'] == last['hash']:
+            return {'ver': s['current_ver'], 'changed': False}
+        ver = s['current_ver'] + 1
+        _version(cx, sid, ver, jl(old['content']), 'restore', u['account'], b.ver)
+        cx.execute('update section set current_ver=? where id=?', (ver, sid))
+        log(cx, u['account'], 'section_restore', 'section', sid, {'ver': ver, 'from': b.ver})
+    return {'ver': ver, 'changed': True}
+
+
 @r.get('/sections/{sid}/versions')
 def versions(sid: int, u=Depends(current_user)):
     cx = connect()
     try:
         rep, s = _section(cx, u, sid)
         need(can(u, 'section.read', rep, s))
-        return rows(cx, 'select ver, milestone, created_by, created_at from section_version where section_id=? order by ver desc', sid)
+        return rows(cx, 'select ver, milestone, restored_from, created_by, created_at from section_version where section_id=? order by ver desc', sid)
     finally:
         cx.close()
 
@@ -303,7 +330,7 @@ def version(sid: int, ver: int, u=Depends(current_user)):
     try:
         rep, s = _section(cx, u, sid)
         need(can(u, 'section.read', rep, s))
-        v = row(cx, 'select ver, content, milestone, created_by, created_at from section_version where section_id=? and ver=?', sid, ver)
+        v = row(cx, 'select ver, content, milestone, restored_from, created_by, created_at from section_version where section_id=? and ver=?', sid, ver)
         if not v:
             raise err(404, 'not_found', f'沒有第 {ver} 版')
         v['content'] = jl(v['content'])

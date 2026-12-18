@@ -87,6 +87,19 @@ async function save(milestone = 'manual') {
     await load()
   } catch (e: any) { msg.value = e.message; if (e instanceof ApiError && e.status === 423) { await refreshMeta(); editor.value?.setEditable(editable.value) } }
 }
+// 版本還原：舊版內容存成新的一版；有未存的修改先存成一版，不會遺失
+const MILESTONE: Record<string, string> = { template: '範本', manual: '手動', auto: '自動', restore: '還原' }
+async function restore(ver: number) {
+  if (!confirm(`把 v${ver} 的內容存成新的一版（v${sec.value.current_ver + 1}${dirty.value ? ' 之後' : ''}）？\n目前的版本仍保留在版本清單，之後可以再還原回來。`)) return
+  if (dirty.value) { await save(); if (dirty.value) return }
+  msg.value = ''
+  try {
+    const r = await api(`/sections/${props.id}/restore`, { body: { ver, base_ver: sec.value.current_ver } })
+    msg.value = r.changed ? `已還原 v${ver}，存成 v${r.ver}` : `v${ver} 與目前內容相同，沒有產生新版本`
+    cmp.value = null
+    await load()
+  } catch (e: any) { msg.value = e.message; if (e instanceof ApiError && e.status === 423) { await refreshMeta(); editor.value?.setEditable(editable.value) } }
+}
 const timer = setInterval(() => dirty.value && editable.value && save('auto'), 5 * 60_000)
 // 開著編輯頁就續約編輯鎖（伺服器 15 分鐘沒續約自動失效）
 const beat = setInterval(() => sec.value?.lock?.mine && lock().catch(() => {}), 4 * 60_000)
@@ -152,6 +165,7 @@ load()
           <span>v{{ cmp.a.ver }}（{{ cmp.a.created_by }}，{{ fmt(cmp.a.created_at) }}）→ v{{ cmp.b.ver }}（{{ cmp.b.created_by }}，{{ fmt(cmp.b.created_at) }}）</span>
           <span class="text-xs"><span class="text-green-700">新增 {{ cmp.stats.insert }}</span>・<span class="text-red-700">刪除 {{ cmp.stats.delete }}</span>・<span class="text-amber-700">修改 {{ cmp.stats.change }}</span> 段</span>
           <label class="text-xs ml-auto"><input v-model="onlyChanges" type="checkbox" /> 只看差異</label>
+          <button v-if="editable && cmp.b.ver === sec.current_ver && cmp.a.ver !== sec.current_ver" class="btn-ghost" @click="restore(cmp.a.ver)">還原成 v{{ cmp.a.ver }}</button>
           <button class="btn-ghost" @click="cmp = null">關閉</button>
         </div>
         <p v-if="!cmp.stats.insert && !cmp.stats.delete && !cmp.stats.change" class="text-sm text-slate-500">兩個版本的文字相同（可能只有格式不同）。</p>
@@ -181,8 +195,10 @@ load()
         <button v-if="sec.approved_ver && sec.approved_ver !== sec.current_ver" class="btn-ghost text-xs mb-2 w-full" @click="compare(sec.approved_ver, sec.current_ver)">與核可版 v{{ sec.approved_ver }} 比較</button>
         <ul class="text-xs space-y-1">
           <li v-for="v in versions" :key="v.ver">
-            <button v-if="v.ver !== sec.current_ver" class="float-right text-blue-700 hover:underline" @click="compare(v.ver, sec.current_ver)">與目前比較</button>
-            v{{ v.ver }}・{{ { template: '範本', manual: '手動', auto: '自動' }[v.milestone as string] ?? v.milestone }}・{{ v.created_by }}
+            <span v-if="v.ver !== sec.current_ver" class="float-right space-x-2">
+              <button class="text-blue-700 hover:underline" @click="compare(v.ver, sec.current_ver)">與目前比較</button>
+              <button v-if="editable" class="text-blue-700 hover:underline" @click="restore(v.ver)">還原</button></span>
+            v{{ v.ver }}・{{ MILESTONE[v.milestone as string] ?? v.milestone }}<template v-if="v.restored_from">自 v{{ v.restored_from }}</template>・{{ v.created_by }}
             <span v-if="verNote(v.ver)" class="text-amber-700">・{{ verNote(v.ver) }}</span><br /><span class="text-slate-400">{{ fmt(v.created_at) }}</span></li>
         </ul>
       </div>
