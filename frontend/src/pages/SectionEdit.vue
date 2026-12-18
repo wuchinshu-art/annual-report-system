@@ -12,6 +12,7 @@ import TableHeader from '@tiptap/extension-table-header'
 import { ApiError, api, fmt } from '../api'
 import { router } from '../router'
 import Badge from '../components/Badge.vue'
+import { IMAGE_TYPES, SectionImage } from '../editor/image'
 
 const props = defineProps<{ id: string }>()
 const sec = ref<any>(null), versions = ref<any[]>([]), approvals = ref<any[]>([]), users = ref<any[]>([])
@@ -22,15 +23,24 @@ const StyledParagraph = Paragraph.extend({
 })
 const editor = useEditor({
   extensions: [StarterKit.configure({ paragraph: false, heading: { levels: [2, 3, 4] } }), StyledParagraph, Underline,
-    TextAlign.configure({ types: ['heading', 'paragraph'] }), Table.configure({ resizable: false }), TableRow, TableHeader, TableCell],
+    TextAlign.configure({ types: ['heading', 'paragraph'] }), Table.configure({ resizable: false }), TableRow, TableHeader, TableCell, SectionImage],
   onUpdate: () => { dirty.value = true },
+  editorProps: {
+    // 貼上或拖進圖片檔：先上傳到這一節，再插入
+    handlePaste: (_view, e) => insertImages(Array.from(e.clipboardData?.files ?? [])),
+    handleDrop: (view, e, _slice, moved) => !moved && insertImages(Array.from((e as DragEvent).dataTransfer?.files ?? []),
+      view.posAtCoords({ left: (e as DragEvent).clientX, top: (e as DragEvent).clientY })?.pos),
+  },
 })
 // 可以編輯 = 有權限，而且沒有別人持有編輯鎖
 const editable = computed(() => !!sec.value?.can.edit && (!sec.value.lock || sec.value.lock.mine))
+// 上傳 Word 的節：內容只能用上傳的方式更新，編輯器只顯示文字預覽
+const isUpload = computed(() => sec.value?.kind === 'upload')
+const typing = computed(() => editable.value && !isUpload.value)
 async function lock() {
   try { sec.value.lock = (await api(`/sections/${props.id}/lock`, { method: 'POST' })).lock }
   catch (e: any) { if (e instanceof ApiError && e.status === 423) await refreshMeta(); else throw e }
-  editor.value?.setEditable(editable.value)
+  editor.value?.setEditable(typing.value)
 }
 async function refreshMeta() { Object.assign(sec.value, await api(`/sections/${props.id}?meta_only=true`)) }
 async function load() {
@@ -38,8 +48,9 @@ async function load() {
   catch (e: any) { if (e instanceof ApiError && e.status === 404) { router.push('/inbox'); return } throw e }
   editor.value?.commands.setContent(sec.value.content, false)
   if (sec.value.can.edit && !sec.value.lock) await lock()
-  editor.value?.setEditable(editable.value)
-  ;[versions.value, approvals.value] = await Promise.all([api(`/sections/${props.id}/versions`), api(`/sections/${props.id}/approvals`)])
+  editor.value?.setEditable(typing.value)
+  ;[versions.value, approvals.value, files.value] = await Promise.all([api(`/sections/${props.id}/versions`), api(`/sections/${props.id}/approvals`),
+    api(`/sections/${props.id}/attachments`)])
   if (sec.value.can.approve && !users.value.length) users.value = await api('/users')
   route.value = sec.value.can.submit ? await api(`/sections/${props.id}/route`) : null
   dirty.value = false
@@ -77,7 +88,7 @@ const shown = computed(() => {
   ls.forEach((l: any, i: number) => { if (keep[i]) out.push(l); else if (out.at(-1)?.op !== 'skip') out.push({ op: 'skip' }) })
   return out
 })
-const KIND: Record<string, string> = { h2: 'font-bold', h3: 'font-bold', h4: 'font-semibold', row: 'font-mono text-xs', table: 'text-xs text-slate-400', li: 'pl-4' }
+const KIND: Record<string, string> = { img: 'text-xs italic', h2: 'font-bold', h3: 'font-bold', h4: 'font-semibold', row: 'font-mono text-xs', table: 'text-xs text-slate-400', li: 'pl-4' }
 const verNote = (ver: number) => approvals.value.filter(a => a.ver === ver).map(a => APPROVAL[a.status]).join('、')
 async function save(milestone = 'manual') {
   msg.value = ''
@@ -85,7 +96,7 @@ async function save(milestone = 'manual') {
     const r = await api(`/sections/${props.id}/content`, { method: 'PUT', body: { base_ver: sec.value.current_ver, content: editor.value!.getJSON(), milestone } })
     msg.value = r.changed ? `已存成 v${r.ver}` : '內容沒有變更'
     await load()
-  } catch (e: any) { msg.value = e.message; if (e instanceof ApiError && e.status === 423) { await refreshMeta(); editor.value?.setEditable(editable.value) } }
+  } catch (e: any) { msg.value = e.message; if (e instanceof ApiError && e.status === 423) { await refreshMeta(); editor.value?.setEditable(typing.value) } }
 }
 // 版本還原：舊版內容存成新的一版；有未存的修改先存成一版，不會遺失
 const MILESTONE: Record<string, string> = { template: '範本', manual: '手動', auto: '自動', restore: '還原' }
@@ -98,9 +109,71 @@ async function restore(ver: number) {
     msg.value = r.changed ? `已還原 v${ver}，存成 v${r.ver}` : `v${ver} 與目前內容相同，沒有產生新版本`
     cmp.value = null
     await load()
-  } catch (e: any) { msg.value = e.message; if (e instanceof ApiError && e.status === 423) { await refreshMeta(); editor.value?.setEditable(editable.value) } }
+  } catch (e: any) { msg.value = e.message; if (e instanceof ApiError && e.status === 423) { await refreshMeta(); editor.value?.setEditable(typing.value) } }
 }
-const timer = setInterval(() => dirty.value && editable.value && save('auto'), 5 * 60_000)
+const fileInput = ref<HTMLInputElement | null>(null), uploading = ref(false)
+const size = (n: number) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`
+const fileUrl = (ver?: number) => `/api/sections/${props.id}/file${ver ? `?ver=${ver}` : ''}`
+async function upload() {
+  const f = fileInput.value?.files?.[0]
+  if (!f) return
+  const body = new FormData()
+  body.append('file', f); body.append('base_ver', String(sec.value.current_ver))
+  msg.value = ''; uploading.value = true
+  try {
+    const r = await api(`/sections/${props.id}/upload`, { body })
+    msg.value = r.changed ? `已上傳，存成 v${r.ver}` : '和目前的檔案相同，沒有產生新版本'
+    fileInput.value!.value = ''
+    await load()
+  } catch (e: any) { msg.value = e.message; if (e instanceof ApiError && e.status === 423) { await refreshMeta(); editor.value?.setEditable(typing.value) } }
+  finally { uploading.value = false }
+}
+// 內文圖片
+const imageInput = ref<HTMLInputElement | null>(null)
+function insertImages(files: File[], pos?: number) {
+  const imgs = files.filter(f => IMAGE_TYPES.includes(f.type))
+  if (!imgs.length || !typing.value) return false
+  ;(async () => {
+    for (const f of imgs) {
+      const body = new FormData()
+      body.append('file', f)
+      try {
+        const r = await api(`/sections/${props.id}/images`, { body })
+        const node = { type: 'image', attrs: { src: r.src, alt: r.name } }
+        pos === undefined ? editor.value!.chain().focus().insertContent(node).run() : editor.value!.chain().focus().insertContentAt(pos, node).run()
+      } catch (e: any) { msg.value = `${f.name}：${e.message}` }
+    }
+  })()
+  return true
+}
+function pickImage() {
+  const fs = Array.from(imageInput.value?.files ?? [])
+  if (fs.some(f => !IMAGE_TYPES.includes(f.type))) msg.value = '只接受 PNG、JPEG、GIF 圖片'
+  insertImages(fs)
+  imageInput.value!.value = ''
+}
+// 參考附件（不匯出）
+const files = ref<any[]>([]), attachInput = ref<HTMLInputElement | null>(null), attaching = ref(false)
+async function loadFiles() { files.value = await api(`/sections/${props.id}/attachments`) }
+async function attach() {
+  const fs = Array.from(attachInput.value?.files ?? [])
+  if (!fs.length) return
+  attaching.value = true; msg.value = ''
+  try {
+    for (const f of fs) {
+      const body = new FormData()
+      body.append('file', f)
+      try { await api(`/sections/${props.id}/attachments`, { body }) } catch (e: any) { msg.value = `${f.name}：${e.message}` }
+    }
+    attachInput.value!.value = ''
+    await loadFiles()
+  } finally { attaching.value = false }
+}
+async function detach(f: any) {
+  if (!confirm(`移除附件「${f.name}」？`)) return
+  try { await api(`/sections/${props.id}/attachments/${f.id}`, { method: 'DELETE' }); await loadFiles() } catch (e: any) { msg.value = e.message }
+}
+const timer = setInterval(() => dirty.value && typing.value && save('auto'), 5 * 60_000)
 // 開著編輯頁就續約編輯鎖（伺服器 15 分鐘沒續約自動失效）
 const beat = setInterval(() => sec.value?.lock?.mine && lock().catch(() => {}), 4 * 60_000)
 const release = () => { if (sec.value?.lock?.mine) fetch(`/api/sections/${props.id}/lock`, { method: 'DELETE', credentials: 'same-origin', keepalive: true }) }
@@ -123,7 +196,17 @@ load()
         <button class="btn-ghost ml-auto" @click="load">重新整理</button>
         <button v-if="sec.can.unlock" class="btn-danger" @click="forceUnlock">強制解除</button>
       </div>
-      <div v-if="editable && editor" class="flex flex-wrap gap-1 text-sm">
+      <div v-if="isUpload" class="card space-y-2 text-sm">
+        <p class="text-slate-600">這一節上傳 Word 檔（例如會計師出具的財務報告），匯出時原樣併入年報；下方只是文字預覽，不能直接修改。</p>
+        <p v-if="sec.file">目前檔案：<a :href="fileUrl()" class="text-blue-700 hover:underline">{{ sec.file.name }}</a>
+          <span class="text-slate-400">（{{ size(sec.file.size) }}）</span></p>
+        <p v-else class="text-slate-500">還沒有上傳檔案。</p>
+        <div v-if="editable" class="flex items-center gap-2">
+          <input ref="fileInput" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" class="text-xs" />
+          <button class="btn" :disabled="uploading" @click="upload">{{ uploading ? '上傳中…' : sec.file ? '上傳新版' : '上傳' }}</button>
+        </div>
+      </div>
+      <div v-if="typing && editor" class="flex flex-wrap gap-1 text-sm">
         <button class="btn-ghost" @click="cmd().toggleBold().run()"><b>B</b></button>
         <button class="btn-ghost" @click="cmd().toggleItalic().run()"><i>I</i></button>
         <button class="btn-ghost" @click="cmd().toggleUnderline().run()"><u>U</u></button>
@@ -135,9 +218,11 @@ load()
         <button class="btn-ghost" @click="cmd().addRowAfter().run()">+列</button>
         <button class="btn-ghost" @click="cmd().addColumnAfter().run()">+欄</button>
         <button class="btn-ghost" @click="cmd().deleteRow().run()">−列</button>
+        <button class="btn-ghost" title="也可以直接貼上或拖進圖片" @click="imageInput?.click()">插入圖片</button>
+        <input ref="imageInput" type="file" accept="image/png,image/jpeg,image/gif" multiple class="hidden" @change="pickImage" />
         <button class="btn ml-auto" :disabled="!dirty" @click="save()">儲存</button>
       </div>
-      <p v-else-if="!sec.lock" class="text-xs text-slate-500">唯讀：{{ sec.status === 'draft' ? '你不是這一節的撰稿人' : sec.status === 'submitted' ? '送審中，退回或抽回後才能修改' : '已核可，專案經理重新開放後才能修改' }}。</p>
+      <p v-else-if="!sec.lock && !editable" class="text-xs text-slate-500">唯讀：{{ sec.status === 'draft' ? '你不是這一節的撰稿人' : sec.status === 'submitted' ? '送審中，退回或抽回後才能修改' : '已核可，專案經理重新開放後才能修改' }}。</p>
       <div v-if="sec.can.submit || sec.can.approve || sec.can.withdraw || sec.can.reopen" class="card space-y-2">
         <p v-if="sec.approval" class="text-sm">送審 v{{ sec.approval.ver }}，目前輪到 <b>{{ sec.approval.assignee_name }}</b>
           <span v-if="sec.approval.proxy_for" class="text-amber-700">（你代理 {{ sec.approval.proxy_for }} 簽核）</span></p>
@@ -199,8 +284,25 @@ load()
               <button class="text-blue-700 hover:underline" @click="compare(v.ver, sec.current_ver)">與目前比較</button>
               <button v-if="editable" class="text-blue-700 hover:underline" @click="restore(v.ver)">還原</button></span>
             v{{ v.ver }}・{{ MILESTONE[v.milestone as string] ?? v.milestone }}<template v-if="v.restored_from">自 v{{ v.restored_from }}</template>・{{ v.created_by }}
+            <template v-if="v.file_name"><br /><a :href="fileUrl(v.ver)" class="text-blue-700 hover:underline">📄 {{ v.file_name }}</a></template>
             <span v-if="verNote(v.ver)" class="text-amber-700">・{{ verNote(v.ver) }}</span><br /><span class="text-slate-400">{{ fmt(v.created_at) }}</span></li>
         </ul>
+      </div>
+      <div class="card h-fit">
+        <h2 class="font-bold text-sm mb-1">附件</h2>
+        <p class="text-xs text-slate-400 mb-2">佐證、參考資料，不會匯出到年報。</p>
+        <ul v-if="files.length" class="text-xs space-y-1 mb-2">
+          <li v-for="f in files" :key="f.id">
+            <button v-if="f.can_remove" class="float-right text-red-600 hover:underline" @click="detach(f)">移除</button>
+            <a :href="`/api/sections/${props.id}/attachments/${f.id}`" class="text-blue-700 hover:underline break-all">📎 {{ f.name }}</a>
+            <br /><span class="text-slate-400">{{ size(f.size) }}・{{ f.created_by_name ?? f.created_by }}・{{ fmt(f.created_at) }}</span></li>
+        </ul>
+        <p v-else class="text-xs text-slate-500 mb-2">沒有附件。</p>
+        <div v-if="sec.can.attach" class="space-y-1">
+          <input ref="attachInput" type="file" multiple class="text-xs w-full"
+            accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.csv,.txt,.png,.jpg,.jpeg,.gif" />
+          <button class="btn-ghost text-xs w-full" :disabled="attaching" @click="attach">{{ attaching ? '上傳中…' : '上傳附件' }}</button>
+        </div>
       </div>
       <div v-if="approvals.length" class="card h-fit">
         <h2 class="font-bold text-sm mb-2">簽核紀錄</h2>

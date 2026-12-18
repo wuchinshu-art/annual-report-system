@@ -33,6 +33,8 @@ def can(u, action, report=None, section=None):
             return section['status'] == 'submitted' and (owner or acct == section.get('_started_by'))
         case 'section.reopen':            # 已核可的節重新開放修改
             return owner and section['status'] == 'approved' and report['status'] in ('drafting', 'revising')
+        case 'section.attach':            # 上傳參考附件：專案經理、撰稿人、審稿人；報告還在編製或修訂中
+            return (owner or assigned) and report['status'] in ('drafting', 'revising')
         case 'section.unlock':            # 強制解除別人的編輯鎖
             return admin or owner
     return False

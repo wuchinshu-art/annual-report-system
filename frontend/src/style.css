@@ -13,6 +13,8 @@
 .ProseMirror h3 { font-size: 1rem; font-weight: 700; margin: .8rem 0 .3rem; }
 .ProseMirror p { margin: .3rem 0; }
 .ProseMirror p[data-style="填寫說明"] { color: #64748b; font-style: italic; font-size: .85rem; }
+.ProseMirror img.section-image { display: block; max-width: 100%; height: auto; margin: .5rem auto; }
+.ProseMirror img.section-image.ProseMirror-selectednode { outline: 2px solid #3b82f6; }
 .ProseMirror p[data-style="表格標題"] { text-align: center; font-weight: 700; }
 .ProseMirror table { border-collapse: collapse; width: 100%; margin: .4rem 0; }
 .ProseMirror td, .ProseMirror th { border: 1px solid #cbd5e1; padding: .25rem .4rem; min-width: 3rem; vertical-align: top; }

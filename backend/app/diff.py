@@ -13,7 +13,7 @@ def _text(n):
 
 
 def blocks(doc):
-    """[(kind, text)]：kind = h2/h3/h4、p、li、row（表格一列，儲存格以 │ 分隔）、table（表格開始）。"""
+    """[(kind, text)]：kind = h2/h3/h4、p、li、row（表格一列，儲存格以 │ 分隔）、table（表格開始）、img（圖片）。"""
     out = []
 
     def walk(n, depth=0):
@@ -28,6 +28,10 @@ def blocks(doc):
             out.append(('table', f'表格（{len(n.get("content", []))} 列）'))
             for r in n.get('content', []):
                 out.append(('row', ' │ '.join(_text(c).strip() for c in r.get('content', []))))
+        elif t == 'image':
+            a = n.get('attrs') or {}
+            src = a.get('src') or ''
+            out.append(('img', f"圖片：{a.get('alt') or '（未命名）'}（{src[-64:][:8]}）"))
         elif t in ('bulletList', 'orderedList'):
             for c in n.get('content', []):
                 walk(c, depth + 1)

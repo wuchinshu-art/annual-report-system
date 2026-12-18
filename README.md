@@ -13,14 +13,17 @@
 - **章節編輯**：TipTap 編輯器（標題、清單、表格、粗斜底線），每次儲存產生一個不可修改的版本，版本不符回 409，內容沒變不產生新版本；每 5 分鐘有變更才自動存一次。
 - **版本比較**：章節頁右側選兩個版本按「比較」（或某一版的「與目前比較」、「與核可版比較」），逐段列出新增（綠）、刪除（紅、刪除線）、修改（黃，段內逐字標出改了哪些字）；表格逐列比對，預設只看差異（前後各留一段未變更的）。只比文字，粗體等格式變更不算。
 - **版本還原**：可以編輯這一節的人（撰稿人或專案經理，草稿狀態、拿得到編輯鎖）在版本清單按某一版的「還原」，或在比較畫面按「還原成 vN」，把那一版的內容存成新的一版（標示「還原自 vN」）；舊版本都保留，可以再還原回來。有未存的修改會先存成一版；與目前內容相同時不產生新版本。
+- **上傳 Word 的節**：範本裡標「置入位置」的節（例如股東會年報的財務報告）不線上編輯，由撰稿人上傳會計師給的 Word（.docx）。每次上傳是一個新版本，原檔以 SHA-256 存在 `DATA_DIR/attachments/`（同一份檔案只存一次），各版原檔都能下載；畫面顯示讀出的文字預覽（段落、標題、表格），可以做版本比較與還原（還原連同檔案）。匯出時用 Word 的 altChunk 把原檔整份嵌入該節，格式、圖片、頁面方向都不動；嵌入的內容要用 Microsoft Word 開啟才會顯示（Word 開檔時合併），其他軟體可能看不到。上傳大小與解壓後大小沿用 `MAX_UPLOAD_MB`、`MAX_DOCX_UNZIPPED_MB`。
+- **內文圖片**：線上編輯的節可以用「插入圖片」，或直接貼上、拖進 PNG／JPEG／GIF（單張 `MAX_IMAGE_MB`，預設 10 MB）。圖片上傳到這一節，內文只引用本系統的圖片網址（貼上外部網址的圖片不會收進來），看得到這一節內容的人才能讀；匯出 Word 時置中放入，寬度不超過版面。版本比較會列出新增、刪除或換掉的圖片。
+- **參考附件**：每一節右側的〈附件〉放佐證、參考資料（PDF、Word、Excel、PowerPoint、文字檔、圖片），**不會匯出**。專案經理、撰稿人、審稿人在報告編製中都可以上傳（送審中也可以補）；目前輪到的簽核人可以下載。上傳的人或專案經理可以移除，移除只是不再列出，檔案與紀錄保留。
 - **章節簽核與編輯鎖**：撰稿人送審 → 審稿人 → 專案經理逐關核可，可退回、加簽、抽回，請假時由代理人簽；同一節同時只有一個人能編輯。左上「待簽」列出輪到你的章節。詳見下方〈章節簽核與編輯鎖〉。
 - **Word 匯出**：用匯入時的範本 .docx 保留封面與目錄，內文依樣式名稱重建，頁首加「草稿＋匯出人＋時間」，開檔時提示更新目錄。
 - **權限都在後端** `app/perm.py` 的 `can()`；API 回傳 `can` 欄位給前端決定按鈕。別人的報告一律回 404，不透露存在。
-- **稽核**：登入（含失敗、未開通、鎖定）、帳號與密碼變更（不記密碼）、範本變更、建立／修改／刪除報告、指派、存版本、還原版本、匯出都寫入 `audit_log`；`audit_log` 與 `section_version` 由觸發器擋下修改與刪除。
+- **稽核**：登入（含失敗、未開通、鎖定）、帳號與密碼變更（不記密碼）、範本變更、建立／修改／刪除報告、指派、存版本、還原版本、上傳 Word、上傳圖片與附件、移除附件、匯出都寫入 `audit_log`；`audit_log` 與 `section_version` 由觸發器擋下修改與刪除。
 
 ## 還沒做（照開發計畫順序）
 
-上傳財報 Word 的節、附件與圖片、整本核定與定版、修訂版、催簽信、每晚 AD 同步、每日備份腳本。
+整本核定與定版、修訂版、催簽信、每晚 AD 同步、每日備份腳本。
 
 ## 一鍵啟動
 
@@ -108,6 +111,12 @@ API：`GET /api/report-types`（admin 看到全部，其他人只有啟用中的
 | GET | `/api/sections/{id}/approvals` | 看得到內容的人 | 簽核紀錄 |
 | GET | `/api/sections/{id}/versions/{ver}` | 看得到內容的人 | 某一版的內容 |
 | GET | `/api/sections/{id}/diff?a=舊版&b=新版` | 看得到內容的人 | 兩版差異：`lines`（`op`＝equal/insert/delete/change，change 帶逐字 `segs`）與 `stats` |
+| POST | `/api/sections/{id}/upload` | 能編輯的人（同存版本，要拿得到編輯鎖） | 上傳 Word 的節：multipart `file`（.docx）、`base_ver`；同一個檔案不產生新版本；回 `{"ver","changed"}` |
+| GET | `/api/sections/{id}/file?ver=` | 看得到內容的人 | 下載某一版（預設目前版本）上傳的原檔 |
+| POST | `/api/sections/{id}/images` | 能編輯的人 | 內文圖片：multipart `file`（PNG／JPEG／GIF）；回 `{"src","name","width","height"}` |
+| GET | `/api/sections/{id}/images/{sha256}` | 看得到內容的人 | 圖片（只限上傳到這一節的） |
+| GET / POST | `/api/sections/{id}/attachments` | 看得到內容的人／專案經理、撰稿人、審稿人 | 列出附件（含 `can_remove`）／上傳 multipart `file` |
+| GET / DELETE | `/api/sections/{id}/attachments/{附件 id}` | 看得到內容的人／上傳者或專案經理 | 下載（一律以下載方式回傳）／移除 |
 | POST | `/api/sections/{id}/restore` | 能編輯的人（同存版本，要拿得到編輯鎖） | `{"ver","base_ver"}` 把第 `ver` 版存成新版本；`base_ver` 不是目前版本回 409；回 `{"ver","changed"}` |
 | GET | `/api/sections/{id}/route` | 撰稿人、專案經理 | 送審前預覽會經過哪些人；有問題時 `error` 說明原因 |
 | GET / POST | `/api/flows` | admin | 列出（含可選部門、代稱、系統預設）／新增 `{"report_type","dept_code","steps"}` |
@@ -201,6 +210,7 @@ PDF 用 `pdfplumber`（MIT 授權）讀取；舊的 `.venv` 由 `start.sh` 自�
 | `MAX_UPLOAD_MB` | 100 | 上傳大小；邊收邊檢查，超過立刻停止（`too_large`） |
 | `MAX_PDF_PAGES` | 500 | PDF 頁數上限 |
 | `MAX_DOCX_UNZIPPED_MB` | 300 | Word 檔解壓後的總大小上限（防壓縮炸彈）；也會檢查是不是有效的 .docx |
+| `MAX_IMAGE_MB` | 10 | 章節內文圖片單張大小上限 |
 | `CONVERT_TIMEOUT` | 180 | 單次轉換秒數上限；超過就中止（`convert_timeout`） |
 
 每次轉換在獨立的子程序執行，逾時直接終止、記憶體隨程序釋放，不會拖住伺服器；同時只轉一份，第二份回 429「另一份年報正在轉換」。nginx 的 `client_max_body_size`（110m）與 `/api/` 的 `proxy_read_timeout`（240s）要配合上面兩個值調整。
@@ -334,11 +344,11 @@ python -m scripts.seed_test_data --approvals                         # 另外在
 cd backend && pytest
 ```
 
-涵蓋：範本解析（章節、表格、合併儲存格）、登入與角色、專案經理只看到自己的報告、admin 不能看內容與匯出、指派後撰稿人只能編自己的節、版本衝突與重複內容、admin 換專案經理與刪除、觸發器擋下版本與稽核的修改刪除、Word 匯出的標題與表格數；帳號管理（`tests/test_accounts.py`：未建立的帳號不能登入、只有 admin 能管帳號、本機密碼與強制改密碼、鎖定與重設、重設後登出、停用）；年報轉範本（`tests/test_convert.py`：Word 年報有／沒有標題樣式、不抄去年內容、表頭與財務表列名、左右欄表格、PDF 目錄換行條目、橫式文字轉正、多層表頭、頁碼註記、API 權限與檔案檢查）；快取標頭、migration 前備份、轉換限制（`tests/test_limits.py`：上傳大小、PDF 頁數、Word 解壓大小與壞檔、逾時、同時只轉一份）；測試資料腳本（`tests/test_seed.py`：空資料庫建出兩本報告、每節有撰稿人且已填、重跑不重複、系統密碼的撰稿人不被代登入、審稿人不是撰稿人、簽核示範的各節狀態與待簽、重跑不重複送審）；章節簽核與編輯鎖（`tests/test_approvals.py`：送審到核可、退回要寫原因、抽回、重新開放、加簽、代理人與代理期間、跳過送審人自己、自訂路線、編輯鎖互斥／強制解除／逾時、刪除報告一併清除簽核）；版本比較（`tests/test_diff.py`：段落／清單／表格攤平、新增刪除修改與逐字標示、API 權限與不存在的版本）；版本還原（`tests/test_restore.py`：存成新版本且不改寫歷史、內容相同不產生新版、版本衝突、編輯鎖、送審中與無權限者不能還原、專案經理可還原）；簽核路線管理（`tests/test_flows.py`：只有 admin、欄位檢查與重複、部門路線優先於類型預設、送審前預覽、改路線不影響已送審、停用帳號的警示、刪除類型一併刪除路線）；報告類型（`tests/test_report_types.py`：只有 admin 能管、代碼檢查、新類型用於範本與報告、改名、停用、刪除限制、舊資料庫升級後資料與外鍵完整）。設定 `SAMPLE_REPORT_PDF=年報.pdf` 會多跑一次真實 PDF。
+涵蓋：範本解析（章節、表格、合併儲存格）、登入與角色、專案經理只看到自己的報告、admin 不能看內容與匯出、指派後撰稿人只能編自己的節、版本衝突與重複內容、admin 換專案經理與刪除、觸發器擋下版本與稽核的修改刪除、Word 匯出的標題與表格數；帳號管理（`tests/test_accounts.py`：未建立的帳號不能登入、只有 admin 能管帳號、本機密碼與強制改密碼、鎖定與重設、重設後登出、停用）；年報轉範本（`tests/test_convert.py`：Word 年報有／沒有標題樣式、不抄去年內容、表頭與財務表列名、左右欄表格、PDF 目錄換行條目、橫式文字轉正、多層表頭、頁碼註記、API 權限與檔案檢查）；快取標頭、migration 前備份、轉換限制（`tests/test_limits.py`：上傳大小、PDF 頁數、Word 解壓大小與壞檔、逾時、同時只轉一份）；測試資料腳本（`tests/test_seed.py`：空資料庫建出兩本報告、每節有撰稿人且已填、重跑不重複、系統密碼的撰稿人不被代登入、審稿人不是撰稿人、簽核示範的各節狀態與待簽、重跑不重複送審）；章節簽核與編輯鎖（`tests/test_approvals.py`：送審到核可、退回要寫原因、抽回、重新開放、加簽、代理人與代理期間、跳過送審人自己、自訂路線、編輯鎖互斥／強制解除／逾時、刪除報告一併清除簽核）；版本比較（`tests/test_diff.py`：段落／清單／表格攤平、新增刪除修改與逐字標示、API 權限與不存在的版本）；版本還原（`tests/test_restore.py`：存成新版本且不改寫歷史、內容相同不產生新版、版本衝突、編輯鎖、送審中與無權限者不能還原、專案經理可還原）；上傳 Word 的節（`tests/test_upload.py`：文字預覽與合併儲存格、上傳成新版本、同檔不重複、下載各版原檔、還原連同檔案、不能線上編輯、副檔名／壞檔／大小、權限與編輯鎖、送審中不能上傳、匯出時嵌入原檔）；內文圖片與參考附件（`tests/test_attachments.py`：圖片上傳與格式檢查、不收 SVG、別節路徑讀不到、匯出放入且不超過版面、外部或別份報告的圖不匯出、同名不同圖的比較、附件類型限制、審稿人可附、移除權限與保留紀錄、送審中可補附件、刪除報告）；簽核路線管理（`tests/test_flows.py`：只有 admin、欄位檢查與重複、部門路線優先於類型預設、送審前預覽、改路線不影響已送審、停用帳號的警示、刪除類型一併刪除路線）；報告類型（`tests/test_report_types.py`：只有 admin 能管、代碼檢查、新類型用於範本與報告、改名、停用、刪除限制、舊資料庫升級後資料與外鍵完整）。設定 `SAMPLE_REPORT_PDF=年報.pdf` 會多跑一次真實 PDF。
 
 ## 部署
 
-`deploy/` 有 systemd unit、環境變數範例與 nginx 設定。單一 uvicorn worker（所有寫入在同一程序），nginx 提供 `frontend/dist` 並把 `/api` 轉給 uvicorn。資料在 `DATA_DIR`（`app.db`、`templates/`），只給服務帳號讀寫。資料庫在啟動時依 `PRAGMA user_version` 自動跑 migration（`app/schema.sql` 為第 1 版，之後的放 `backend/migrations/`，目前有 `002_local_password.sql`、`003_report_type.sql`、`004_approval_note.sql`、`005_version_restore.sql`；migration 在外鍵檢查關閉下執行，commit 前做 `foreign_key_check`）。
+`deploy/` 有 systemd unit、環境變數範例與 nginx 設定。單一 uvicorn worker（所有寫入在同一程序），nginx 提供 `frontend/dist` 並把 `/api` 轉給 uvicorn。資料在 `DATA_DIR`（`app.db`、`templates/`、`attachments/`），只給服務帳號讀寫。資料庫在啟動時依 `PRAGMA user_version` 自動跑 migration（`app/schema.sql` 為第 1 版，之後的放 `backend/migrations/`，目前有 `002_local_password.sql`、`003_report_type.sql`、`004_approval_note.sql`、`005_version_restore.sql`、`006_section_attachment.sql`；migration 在外鍵檢查關閉下執行，commit 前做 `foreign_key_check`）。
 
 - **migration 前自動備份**：已有資料的資料庫要升級時，先用 SQLite 線上備份複製到資料庫旁的 `backups/`（檔名如 `app-v2-20261217-220133.db`，`v2` 是升級前的版本），只留最新 `BACKUP_KEEP` 份（預設 10）。升級出問題時，停服務後把備份檔複製回 `app.db` 即可。這不取代每日備份（尚未實作）。
 - **瀏覽器快取**：`index.html` 回 `Cache-Control: no-cache`（每次向伺服器確認，更新後不會卡在舊版畫面），`/assets/`（檔名含內容雜湊）回一年的 `immutable`，`/api/` 回 `no-store`。用 uvicorn 直接開時由程式設定，用 nginx 時由 `deploy/nginx.conf` 設定。
@@ -348,10 +358,10 @@ cd backend && pytest
 ```
 backend/app/   main.py config.py db.py schema.sql auth.py passwords.py perm.py audit.py errors.py
                users.py report_types.py templates.py template_import.py template_build.py report_convert.py
-               reports.py diff.py flow.py approvals.py flows.py export_docx.py
-backend/migrations/   002_local_password.sql 003_report_type.sql 004_approval_note.sql 005_version_restore.sql
+               reports.py section_files.py attachments.py files.py diff.py flow.py approvals.py flows.py export_docx.py
+backend/migrations/   002_local_password.sql 003_report_type.sql 004_approval_note.sql 005_version_restore.sql 006_section_attachment.sql
 backend/scripts/import_template.py build_templates.py convert_report.py seed_test_data.py   backend/tests/
-frontend/src/  api.ts store.ts router.ts App.vue pages/ components/
+frontend/src/  api.ts store.ts router.ts App.vue pages/ components/ editor/
 templates/     年報範本.docx 章節對照清單.xlsx
                內部年度報告範本.docx 內部年度報告章節對照清單.xlsx
                永續報告書範本.docx 永續報告書章節對照清單.xlsx

@@ -2,7 +2,11 @@
 import io
 from datetime import datetime
 from zoneinfo import ZoneInfo
+import re
 from docx import Document
+from docx.image.image import Image
+from docx.opc.packuri import PackURI
+from docx.opc.part import Part
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -59,9 +63,28 @@ def _table(doc, n):
             ci += cs
 
 
-def _blocks(doc, nodes, list_level=0):
+IMAGE_SRC = re.compile(r'/images/([0-9a-f]{64})$')
+
+
+def _image(doc, n, images):
+    """圖片置中，寬度不超過版面（原圖較小就用原尺寸）。只放這份報告上傳過的圖。"""
+    m = IMAGE_SRC.search((n.get('attrs') or {}).get('src') or '')
+    path = m and images.get(m[1])
+    if not (path and path.is_file()):
+        doc.add_paragraph('［圖片無法匯出］')
+        return
+    sec = doc.sections[-1]
+    usable = sec.page_width - sec.left_margin - sec.right_margin
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.add_run().add_picture(str(path), width=min(Image.from_file(str(path)).width, usable))
+
+
+def _blocks(doc, nodes, list_level=0, images=None):
     for n in nodes:
         match n['type']:
+            case 'image':
+                _image(doc, n, images or {})
             case 'heading':
                 _para(doc, n, f"Heading {min(n.get('attrs', {}).get('level', 1) + 1, 9)}")
             case 'paragraph':
@@ -71,14 +94,28 @@ def _blocks(doc, nodes, list_level=0):
                 style = base + (f' {list_level + 1}' if list_level else '')
                 for li in n.get('content', []):
                     for x in li.get('content', []):
-                        _blocks(doc, [x], list_level + 1) if x['type'].endswith('List') else _para(doc, x, style)
+                        _blocks(doc, [x], list_level + 1, images) if x['type'].endswith('List') else _para(doc, x, style)
             case 'table':
                 _table(doc, n)
             case 'blockquote':
-                _blocks(doc, n.get('content', []))
+                _blocks(doc, n.get('content', []), images=images)
 
 
-def build(template_path, report, chapters, draft_by=None):
+AF_CHUNK = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk'
+DOCX_MAIN = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'
+
+
+def _embed(doc, path, n):
+    """上傳的 Word 原樣嵌入（altChunk）：Word 開檔時把整份內容併進來，格式、圖片、頁面方向都保留。"""
+    part = Part(PackURI(f'/word/upload{n}.docx'), DOCX_MAIN, path.read_bytes(), doc.part.package)
+    chunk = OxmlElement('w:altChunk')
+    chunk.set(qn('r:id'), doc.part.relate_to(part, AF_CHUNK))
+    body = doc.element.body
+    body.insert(len(body) - 1 if body[-1].tag == qn('w:sectPr') else len(body), chunk)
+
+
+def build(template_path, report, chapters, draft_by=None, images=None):
+    """images：{sha256: 檔案路徑}，這份報告各節上傳過的圖片。"""
     doc = Document(template_path)
     body = doc.element.body
     kids = list(body.iterchildren())
@@ -87,11 +124,16 @@ def build(template_path, report, chapters, draft_by=None):
     for el in kids[start:]:
         if el.tag != qn('w:sectPr'):
             body.remove(el)
+    n = 0
     for c in chapters:
         doc.add_paragraph(c['title'], style='Heading 1')
         for s in c['sections']:
             doc.add_paragraph(s['title'], style='Heading 2')
-            _blocks(doc, s['content'].get('content', []))
+            if s.get('file') and s['file'].is_file():
+                n += 1
+                _embed(doc, s['file'], n)
+            else:
+                _blocks(doc, s['content'].get('content', []), images=images)
     cp = doc.core_properties
     cp.title, cp.subject = report['title'], f"{report['year']}"
     if draft_by:

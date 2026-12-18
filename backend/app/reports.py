@@ -9,13 +9,14 @@ from .db import connect, jd, jl, row, rows, tx
 from .errors import err, need
 from .diff import diff
 from .export_docx import build
+from .files import attachment_path
 from .flow import acting, current_step, lock_info, lock_live, now, open_approval, principals
 from .perm import caps, can
 from .report_types import names, require_active
 
 r = APIRouter()
 R_ACTS = ('report.view', 'report.manage', 'report.reassign', 'report.delete', 'report.export')
-S_ACTS = ('section.read', 'section.edit', 'section.submit', 'section.withdraw', 'section.reopen', 'section.unlock')
+S_ACTS = ('section.read', 'section.edit', 'section.submit', 'section.withdraw', 'section.reopen', 'section.unlock', 'section.attach')
 
 
 class ReportIn(BaseModel):
@@ -167,10 +168,14 @@ def _hold_lock(cx, u, s):
     cx.execute('update section set lock_by=?, lock_at=? where id=?', (u['account'], now(), s['id']))
 
 
-def _version(cx, sid, ver, content, milestone, actor, restored_from=None):
+def _version(cx, sid, ver, content, milestone, actor, restored_from=None, file_sha256=None):
     c = jd(content)
-    cx.execute('insert into section_version(section_id,ver,content,hash,milestone,created_by,restored_from) values(?,?,?,?,?,?,?)',
-               (sid, ver, c, hashlib.sha256(c.encode()).hexdigest(), milestone, actor, restored_from))
+    cx.execute('insert into section_version(section_id,ver,content,hash,milestone,created_by,restored_from,file_sha256) values(?,?,?,?,?,?,?,?)',
+               (sid, ver, c, hashlib.sha256(c.encode()).hexdigest(), milestone, actor, restored_from, file_sha256))
+
+
+FILE_COLS = 'a.file_name, a.size file_size'
+FILE_JOIN = 'left join attachment a on a.sha256=v.file_sha256'
 
 
 @r.get('/reports/{rid}')
@@ -265,7 +270,9 @@ def get_section(sid: int, u=Depends(current_user), meta_only: bool = False):
         _clean(s)
         if not meta_only:
             need(s['can']['read'], 'admin 預設不看章節內容；請由專案經理或撰稿人開啟')
-            s['content'] = jl(row(cx, 'select content from section_version where section_id=? and ver=?', sid, s['current_ver'])['content'])
+            v = row(cx, f'select v.content, {FILE_COLS} from section_version v {FILE_JOIN} where v.section_id=? and v.ver=?', sid, s['current_ver'])
+            s['content'] = jl(v['content'])
+            s['file'] = {'name': v['file_name'], 'size': v['file_size']} if v['file_name'] else None
         return s
     finally:
         cx.close()
@@ -278,6 +285,8 @@ def save_content(sid: int, b: Content, u=Depends(current_user)):
     with tx() as cx:
         rep, s = _section(cx, u, sid)
         need(can(u, 'section.edit', rep, s), '你不能編輯這一節（不是撰稿人或狀態不是草稿）')
+        if s['kind'] == 'upload':
+            raise err(400, 'upload_section', '這一節要上傳 Word 檔，不能線上編輯')
         _hold_lock(cx, u, s)
         if b.base_ver != s['current_ver']:
             raise err(409, 'version_conflict', f'這一節已經有新版本（v{s["current_ver"]}），請重新載入')
@@ -300,14 +309,14 @@ def restore(sid: int, b: Restore, u=Depends(current_user)):
         _hold_lock(cx, u, s)
         if b.base_ver != s['current_ver']:
             raise err(409, 'version_conflict', f'這一節已經有新版本（v{s["current_ver"]}），請重新載入')
-        old = row(cx, 'select content, hash from section_version where section_id=? and ver=?', sid, b.ver)
+        old = row(cx, 'select content, hash, file_sha256 from section_version where section_id=? and ver=?', sid, b.ver)
         if not old:
             raise err(404, 'not_found', f'沒有第 {b.ver} 版')
-        last = row(cx, 'select hash from section_version where section_id=? and ver=?', sid, s['current_ver'])
-        if old['hash'] == last['hash']:
+        last = row(cx, 'select hash, file_sha256 from section_version where section_id=? and ver=?', sid, s['current_ver'])
+        if (old['hash'], old['file_sha256']) == (last['hash'], last['file_sha256']):
             return {'ver': s['current_ver'], 'changed': False}
         ver = s['current_ver'] + 1
-        _version(cx, sid, ver, jl(old['content']), 'restore', u['account'], b.ver)
+        _version(cx, sid, ver, jl(old['content']), 'restore', u['account'], b.ver, old['file_sha256'])
         cx.execute('update section set current_ver=? where id=?', (ver, sid))
         log(cx, u['account'], 'section_restore', 'section', sid, {'ver': ver, 'from': b.ver})
     return {'ver': ver, 'changed': True}
@@ -319,7 +328,8 @@ def versions(sid: int, u=Depends(current_user)):
     try:
         rep, s = _section(cx, u, sid)
         need(can(u, 'section.read', rep, s))
-        return rows(cx, 'select ver, milestone, restored_from, created_by, created_at from section_version where section_id=? order by ver desc', sid)
+        return rows(cx, f'select v.ver, v.milestone, v.restored_from, v.created_by, v.created_at, {FILE_COLS} from section_version v {FILE_JOIN} '
+                        'where v.section_id=? order by v.ver desc', sid)
     finally:
         cx.close()
 
@@ -366,11 +376,15 @@ def export(rid: int, request: Request, u=Depends(current_user)):
         tpl = row(cx, 'select docx_path from template where id=?', rep['template_id'])
         chs = rows(cx, 'select id, title from chapter where report_id=? order by seq', rid)
         for c in chs:
-            c['sections'] = rows(cx, '''select s.title, s.kind, v.content from section s join section_version v
+            c['sections'] = rows(cx, '''select s.title, s.kind, v.content, v.file_sha256 from section s join section_version v
                                         on v.section_id=s.id and v.ver=s.current_ver where s.chapter_id=? order by s.seq''', c['id'])
             for s in c['sections']:
                 s['content'] = jl(s['content'])
+                sha = s.pop('file_sha256')
+                s['file'] = sha and attachment_path(sha)
+        images = {x['sha256']: attachment_path(x['sha256']) for x in rows(cx, '''select distinct sa.sha256 from section_attachment sa
+                  join section s on s.id=sa.section_id join chapter c on c.id=s.chapter_id where c.report_id=? and sa.kind='image' ''', rid)}
         log(cx, u['account'], 'report_export', 'report', rid, {'mode': 'draft'}, request.client and request.client.host)
-    data = build(tpl['docx_path'], rep, chs, draft_by=u['name'])
+    data = build(tpl['docx_path'], rep, chs, draft_by=u['name'], images=images)
     return Response(data, media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
                     headers={'Content-Disposition': f"attachment; filename*=UTF-8''report-{rid}-draft.docx"})

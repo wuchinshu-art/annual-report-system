@@ -18,6 +18,7 @@ LDAP_PM_GROUP = env('LDAP_PM_GROUP', '')          # memberOf 含此 DN 即 pm（
 MAX_UPLOAD_MB = int(env('MAX_UPLOAD_MB', '100'))
 MAX_PDF_PAGES = int(env('MAX_PDF_PAGES', '500'))
 MAX_DOCX_UNZIPPED_MB = int(env('MAX_DOCX_UNZIPPED_MB', '300'))
+MAX_IMAGE_MB = int(env('MAX_IMAGE_MB', '10'))        # 內文圖片大小上限
 CONVERT_TIMEOUT = float(env('CONVERT_TIMEOUT', '180'))
 BACKUP_KEEP = int(env('BACKUP_KEEP', '10'))       # migration 前自動備份保留份數
 LOCK_TTL_MIN = int(env('LOCK_TTL_MIN', '15'))     # 編輯鎖沒有續約多久後失效（分鐘）
