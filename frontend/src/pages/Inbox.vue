@@ -7,6 +7,18 @@ api('/inbox').then(r => (box.value = r))
 
 <template>
   <div v-if="box" class="space-y-4">
+    <div v-if="box.reports?.length" class="card">
+      <h1 class="font-bold mb-2">待我核定的報告（{{ box.reports.length }}）</h1>
+      <ul class="text-sm space-y-1">
+        <li v-for="t in box.reports" :key="t.approval_id">
+          <RouterLink :to="`/reports/${t.report_id}`" class="text-blue-700 hover:underline">{{ t.report_title }}</RouterLink>
+          <span class="text-xs text-slate-400"> {{ t.label }}</span>
+          <span v-if="t.kind === 'extra'" class="ml-1 text-xs text-purple-700">加簽</span>
+          <span v-if="t.proxy_for" class="ml-1 text-xs text-amber-700">代理 {{ t.proxy_for }}</span>
+          <span class="text-slate-500">・{{ t.started_by_name }} {{ fmt(t.started_at) }} 送核定</span>
+        </li>
+      </ul>
+    </div>
     <div class="card">
       <h1 class="font-bold mb-2">待我簽核（{{ box.todo.length }}）</h1>
       <p v-if="!box.todo.length" class="text-sm text-slate-500">目前沒有待簽的章節。</p>

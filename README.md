@@ -17,13 +17,14 @@
 - **內文圖片**：線上編輯的節可以用「插入圖片」，或直接貼上、拖進 PNG／JPEG／GIF（單張 `MAX_IMAGE_MB`，預設 10 MB）。圖片上傳到這一節，內文只引用本系統的圖片網址（貼上外部網址的圖片不會收進來），看得到這一節內容的人才能讀；匯出 Word 時置中放入，寬度不超過版面。版本比較會列出新增、刪除或換掉的圖片。
 - **參考附件**：每一節右側的〈附件〉放佐證、參考資料（PDF、Word、Excel、PowerPoint、文字檔、圖片），**不會匯出**。專案經理、撰稿人、審稿人在報告編製中都可以上傳（送審中也可以補）；目前輪到的簽核人可以下載。上傳的人或專案經理可以移除，移除只是不再列出，檔案與紀錄保留。
 - **章節簽核與編輯鎖**：撰稿人送審 → 審稿人 → 專案經理逐關核可，可退回、加簽、抽回，請假時由代理人簽；同一節同時只有一個人能編輯。左上「待簽」列出輪到你的章節。詳見下方〈章節簽核與編輯鎖〉。
+- **整本核定與定版**：各節都核可後，專案經理在報告頁「送核定」，依整本核定路線（預設：專案經理的主管）核可、退回、加簽；最後一關核可即定版，報告與各節凍結，可下載正式 Word。詳見下方〈整本核定與定版〉。
 - **Word 匯出**：用匯入時的範本 .docx 保留封面與目錄，內文依樣式名稱重建，頁首加「草稿＋匯出人＋時間」，開檔時提示更新目錄。
 - **權限都在後端** `app/perm.py` 的 `can()`；API 回傳 `can` 欄位給前端決定按鈕。別人的報告一律回 404，不透露存在。
 - **稽核**：登入（含失敗、未開通、鎖定）、帳號與密碼變更（不記密碼）、範本變更、建立／修改／刪除報告、指派、存版本、還原版本、上傳 Word、上傳圖片與附件、移除附件、匯出都寫入 `audit_log`；`audit_log` 與 `section_version` 由觸發器擋下修改與刪除。
 
 ## 還沒做（照開發計畫順序）
 
-整本核定與定版、修訂版、催簽信、每晚 AD 同步、每日備份腳本。
+修訂版、催簽信、每晚 AD 同步、每日備份腳本。
 
 ## 一鍵啟動
 
@@ -96,7 +97,7 @@ API：`GET /api/report-types`（admin 看到全部，其他人只有啟用中的
 
 - 頁面可以新增、修改（調整順序、加減關卡）、刪除路線；沒有設定的類型或部門會顯示目前套用的系統預設。
 - 檢查：報告類型要存在、固定的人要是啟用中的帳號、相鄰兩關不能同一人、1–10 關；同一類型＋部門只能有一條。之後被停用的帳號會在清單標出「不存在或已停用」，送審那一節會被擋下並提示。
-- 改路線只影響之後的送審，已送審的照送審當時的關卡走完。刪除報告類型時，它的路線一併刪除。
+- 改路線只影響之後的送審，已送審的照送審當時的關卡走完。刪除報告類型時，它的路線一併刪除。整本核定的路線見〈整本核定與定版〉。
 - 撰稿人在章節頁送審前會看到「送審後依序由 ○○ → ○○ 簽核」；路線有問題時送審按鈕停用並顯示原因。
 - 新增、修改、刪除都寫入稽核（`flow_create`、`flow_update`、`flow_delete`，修改會記下原本的關卡）。
 
@@ -119,10 +120,29 @@ API：`GET /api/report-types`（admin 看到全部，其他人只有啟用中的
 | GET / DELETE | `/api/sections/{id}/attachments/{附件 id}` | 看得到內容的人／上傳者或專案經理 | 下載（一律以下載方式回傳）／移除 |
 | POST | `/api/sections/{id}/restore` | 能編輯的人（同存版本，要拿得到編輯鎖） | `{"ver","base_ver"}` 把第 `ver` 版存成新版本；`base_ver` 不是目前版本回 409；回 `{"ver","changed"}` |
 | GET | `/api/sections/{id}/route` | 撰稿人、專案經理 | 送審前預覽會經過哪些人；有問題時 `error` 說明原因 |
-| GET / POST | `/api/flows` | admin | 列出（含可選部門、代稱、系統預設）／新增 `{"report_type","dept_code","steps"}` |
+| GET / POST | `/api/flows` | admin | 列出（含可選部門、代稱、系統預設，章節與整本核定兩種）／新增 `{"scope","report_type","dept_code","steps"}`（`scope`＝`section` 預設或 `edition`） |
 | PUT / DELETE | `/api/flows/{id}` | admin | 修改／刪除路線 |
-| GET | `/api/inbox` | 登入者 | `todo` 待我簽（含代理）、`submitted` 我送審中的 |
+| GET | `/api/inbox` | 登入者 | `todo` 待我簽的章節（含代理）、`submitted` 我送審中的、`reports` 待我核定的整本報告 |
 | GET / POST / DELETE | `/api/proxies`、`/api/proxies/{id}` | 本人；admin 可設定或刪除任何人的 | `{"proxy_account","start_date","end_date","account"?}` |
+
+## 整本核定與定版
+
+1. 各節都**已核可**（而且核可後沒有重新開放修改）後，專案經理在報告頁的〈整本核定與定版〉按「送核定」，可附說明。還沒好的節會列在那裡，按鈕停用。
+2. 送核定時建立一個**版次**（`v1`、`v2`…），記下每一節的核可版本，並在這時產生**正式 Word**（沒有「草稿」頁首，上傳 Word 的節原樣嵌入）存檔——簽核人審的檔案就是核定後定版的檔案。報告變成「核定中」，各節都不能修改、重新開放或附檔。
+3. **路線**：admin 在「簽核路線」頁為每種報告類型設定「整本核定」路線（不分部門；關卡可用固定的人、「專案經理」、「專案經理的主管」）。沒有設定時預設「專案經理的主管」（帳號的「主管」欄位，AD 同步或 admin 手動維護）；專案經理沒有主管時不能送核定，畫面會說明原因。
+4. 輪到的人在「待簽」的〈待我核定的報告〉看到，打開報告頁可以下載送核定的 Word，並**核可**、**退回**（必填原因）或**加簽**；請假時由代理人核定。核定人看得到報告結構與 Word，但不能打開各節的編輯頁。
+5. 最後一關核可：版次**定版**（之後由資料庫觸發器擋下任何修改），報告與各節變成「已定版／已凍結」，報告頁出現「下載定版 Word」。定版後的報告不能刪除。
+6. **退回或抽回**（專案經理可抽回）：報告回到撰稿中；各節仍是已核可，要改的由專案經理重新開放，改完再核可、再送核定（產生下一個版次）。
+
+版次 Word 可以下載的人：專案經理、目前輪到的核定人（含代理）、核定過這個版次的人；admin 不行。報告頁下方〈版次與核定紀錄〉列出每個版次的每次送核定、每一關的動作與意見。稽核：`report_submit`、`edition_approve`、`edition_return`、`edition_extra`、`report_withdraw`，下載版次記為 `report_export`（`mode: edition`）。
+
+| 方法 | 路徑 | 誰可以 | 說明 |
+|---|---|---|---|
+| GET | `/api/reports/{id}/editions` | 看得到報告的人 | 版次與核定紀錄、目前關卡（`current`，含 `can_approve`）；專案經理另有 `not_ready`（還沒核可的節）與 `route`（路線預覽或 `error`） |
+| POST | `/api/reports/{id}/submit` | 專案經理 | `{"comment"}` 送核定；有節沒核可回 409 `not_ready`，路線有問題回 400 `bad_route` |
+| POST | `/api/editions/{id}/approve`、`/return`、`/extra` | 目前這一關的人或其代理人 | 同章節簽核 |
+| POST | `/api/reports/{id}/withdraw` | 專案經理 | 抽回核定中的報告 |
+| GET | `/api/editions/{id}/document.docx` | 見上 | 版次的正式 Word |
 
 ## 範本
 
@@ -344,7 +364,7 @@ python -m scripts.seed_test_data --approvals                         # 另外在
 cd backend && pytest
 ```
 
-涵蓋：範本解析（章節、表格、合併儲存格）、登入與角色、專案經理只看到自己的報告、admin 不能看內容與匯出、指派後撰稿人只能編自己的節、版本衝突與重複內容、admin 換專案經理與刪除、觸發器擋下版本與稽核的修改刪除、Word 匯出的標題與表格數；帳號管理（`tests/test_accounts.py`：未建立的帳號不能登入、只有 admin 能管帳號、本機密碼與強制改密碼、鎖定與重設、重設後登出、停用）；年報轉範本（`tests/test_convert.py`：Word 年報有／沒有標題樣式、不抄去年內容、表頭與財務表列名、左右欄表格、PDF 目錄換行條目、橫式文字轉正、多層表頭、頁碼註記、API 權限與檔案檢查）；快取標頭、migration 前備份、轉換限制（`tests/test_limits.py`：上傳大小、PDF 頁數、Word 解壓大小與壞檔、逾時、同時只轉一份）；測試資料腳本（`tests/test_seed.py`：空資料庫建出兩本報告、每節有撰稿人且已填、重跑不重複、系統密碼的撰稿人不被代登入、審稿人不是撰稿人、簽核示範的各節狀態與待簽、重跑不重複送審）；章節簽核與編輯鎖（`tests/test_approvals.py`：送審到核可、退回要寫原因、抽回、重新開放、加簽、代理人與代理期間、跳過送審人自己、自訂路線、編輯鎖互斥／強制解除／逾時、刪除報告一併清除簽核）；版本比較（`tests/test_diff.py`：段落／清單／表格攤平、新增刪除修改與逐字標示、API 權限與不存在的版本）；版本還原（`tests/test_restore.py`：存成新版本且不改寫歷史、內容相同不產生新版、版本衝突、編輯鎖、送審中與無權限者不能還原、專案經理可還原）；上傳 Word 的節（`tests/test_upload.py`：文字預覽與合併儲存格、上傳成新版本、同檔不重複、下載各版原檔、還原連同檔案、不能線上編輯、副檔名／壞檔／大小、權限與編輯鎖、送審中不能上傳、匯出時嵌入原檔）；內文圖片與參考附件（`tests/test_attachments.py`：圖片上傳與格式檢查、不收 SVG、別節路徑讀不到、匯出放入且不超過版面、外部或別份報告的圖不匯出、同名不同圖的比較、附件類型限制、審稿人可附、移除權限與保留紀錄、送審中可補附件、刪除報告）；簽核路線管理（`tests/test_flows.py`：只有 admin、欄位檢查與重複、部門路線優先於類型預設、送審前預覽、改路線不影響已送審、停用帳號的警示、刪除類型一併刪除路線）；報告類型（`tests/test_report_types.py`：只有 admin 能管、代碼檢查、新類型用於範本與報告、改名、停用、刪除限制、舊資料庫升級後資料與外鍵完整）。設定 `SAMPLE_REPORT_PDF=年報.pdf` 會多跑一次真實 PDF。
+涵蓋：範本解析（章節、表格、合併儲存格）、登入與角色、專案經理只看到自己的報告、admin 不能看內容與匯出、指派後撰稿人只能編自己的節、版本衝突與重複內容、admin 換專案經理與刪除、觸發器擋下版本與稽核的修改刪除、Word 匯出的標題與表格數；帳號管理（`tests/test_accounts.py`：未建立的帳號不能登入、只有 admin 能管帳號、本機密碼與強制改密碼、鎖定與重設、重設後登出、停用）；年報轉範本（`tests/test_convert.py`：Word 年報有／沒有標題樣式、不抄去年內容、表頭與財務表列名、左右欄表格、PDF 目錄換行條目、橫式文字轉正、多層表頭、頁碼註記、API 權限與檔案檢查）；快取標頭、migration 前備份、轉換限制（`tests/test_limits.py`：上傳大小、PDF 頁數、Word 解壓大小與壞檔、逾時、同時只轉一份）；測試資料腳本（`tests/test_seed.py`：空資料庫建出兩本報告、每節有撰稿人且已填、重跑不重複、系統密碼的撰稿人不被代登入、審稿人不是撰稿人、簽核示範的各節狀態與待簽、重跑不重複送審）；章節簽核與編輯鎖（`tests/test_approvals.py`：送審到核可、退回要寫原因、抽回、重新開放、加簽、代理人與代理期間、跳過送審人自己、自訂路線、編輯鎖互斥／強制解除／逾時、刪除報告一併清除簽核）；版本比較（`tests/test_diff.py`：段落／清單／表格攤平、新增刪除修改與逐字標示、API 權限與不存在的版本）；版本還原（`tests/test_restore.py`：存成新版本且不改寫歷史、內容相同不產生新版、版本衝突、編輯鎖、送審中與無權限者不能還原、專案經理可還原）；上傳 Word 的節（`tests/test_upload.py`：文字預覽與合併儲存格、上傳成新版本、同檔不重複、下載各版原檔、還原連同檔案、不能線上編輯、副檔名／壞檔／大小、權限與編輯鎖、送審中不能上傳、匯出時嵌入原檔）；內文圖片與參考附件（`tests/test_attachments.py`：圖片上傳與格式檢查、不收 SVG、別節路徑讀不到、匯出放入且不超過版面、外部或別份報告的圖不匯出、同名不同圖的比較、附件類型限制、審稿人可附、移除權限與保留紀錄、送審中可補附件、刪除報告）；簽核路線管理（`tests/test_flows.py`：只有 admin、欄位檢查與重複、部門路線優先於類型預設、送審前預覽、改路線不影響已送審、停用帳號的警示、刪除類型一併刪除路線）；整本核定與定版（`tests/test_editions.py`：各節沒核可不能送、重新開放的節、沒有主管時的路線錯誤與自訂路線、送核定後各節不能改、正式 Word 沒有草稿頁首且是核可版內容、核定人看得到報告與 Word 但看不到章節內容、加簽與代理、定版後凍結且觸發器擋下修改、退回後再送產生 v2、抽回、刪除、整本核定路線的檢查）；報告類型（`tests/test_report_types.py`：只有 admin 能管、代碼檢查、新類型用於範本與報告、改名、停用、刪除限制、舊資料庫升級後資料與外鍵完整）。設定 `SAMPLE_REPORT_PDF=年報.pdf` 會多跑一次真實 PDF。
 
 ## 部署
 
@@ -358,7 +378,7 @@ cd backend && pytest
 ```
 backend/app/   main.py config.py db.py schema.sql auth.py passwords.py perm.py audit.py errors.py
                users.py report_types.py templates.py template_import.py template_build.py report_convert.py
-               reports.py section_files.py attachments.py files.py diff.py flow.py approvals.py flows.py export_docx.py
+               reports.py section_files.py attachments.py files.py editions.py diff.py flow.py approvals.py flows.py export_docx.py
 backend/migrations/   002_local_password.sql 003_report_type.sql 004_approval_note.sql 005_version_restore.sql 006_section_attachment.sql
 backend/scripts/import_template.py build_templates.py convert_report.py seed_test_data.py   backend/tests/
 frontend/src/  api.ts store.ts router.ts App.vue pages/ components/ editor/

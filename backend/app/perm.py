@@ -18,6 +18,10 @@ def can(u, action, report=None, section=None):
             return admin
         case 'report.delete':
             return admin or (owner and report['status'] == 'drafting')
+        case 'report.submit':             # 整本送核定（另外要各節都已核可，在 API 檢查）
+            return owner and report['status'] in ('drafting', 'revising')
+        case 'report.withdraw':           # 抽回整本核定
+            return owner and report['status'] == 'approving'
         case 'report.export':             # 草稿匯出含內容：只有專案經理
             return owner
         case 'section.read':              # 草稿內容：專案經理、被指派者、目前輪到的簽核人（含代理）

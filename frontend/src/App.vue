@@ -7,7 +7,7 @@ import { router } from './router'
 const auth = useAuth(), route = useRoute(), todo = ref(0)
 // 換頁時更新待簽數量
 watch(() => [route.fullPath, auth.me?.account], async () => {
-  todo.value = auth.me && !auth.me.must_change_pw ? (await api('/inbox').catch(() => ({ todo: [] }))).todo.length : 0
+  todo.value = auth.me && !auth.me.must_change_pw ? await api('/inbox').then(b => b.todo.length + (b.reports?.length ?? 0)).catch(() => 0) : 0
 }, { immediate: true })
 const logout = async () => { await auth.logout(); router.push('/login') }
 </script>

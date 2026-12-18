@@ -15,7 +15,7 @@ from .perm import caps, can
 from .report_types import names, require_active
 
 r = APIRouter()
-R_ACTS = ('report.view', 'report.manage', 'report.reassign', 'report.delete', 'report.export')
+R_ACTS = ('report.view', 'report.manage', 'report.reassign', 'report.delete', 'report.export', 'report.submit', 'report.withdraw')
 S_ACTS = ('section.read', 'section.edit', 'section.submit', 'section.withdraw', 'section.reopen', 'section.unlock', 'section.attach')
 
 
@@ -64,12 +64,17 @@ def _report(cx, u, rid):
 
 
 def _approving(cx, u, rid):
-    """u（或 u 代理的人）是不是這份報告某一節目前關卡的簽核人。"""
+    """u（或 u 代理的人）是不是這份報告某一節、或整本核定目前關卡的簽核人。"""
     who = principals(cx, u['account'])
+    q = ",".join("?" * len(who))
     return bool(row(cx, f'''select 1 from approval a join approval_step st on st.approval_id=a.id and st.seq=a.cur_seq and st.action is null
                             join section s on s.id=a.target_id join chapter c on c.id=s.chapter_id
-                            where a.target_type='section' and a.status='pending' and c.report_id=?
-                              and st.assignee in ({",".join("?" * len(who))})''', rid, *who))
+                            where a.target_type='section' and a.status='pending' and c.report_id=? and st.assignee in ({q})
+                            union all
+                            select 1 from approval a join approval_step st on st.approval_id=a.id and st.seq=a.cur_seq and st.action is null
+                            join edition e on e.id=a.target_id
+                            where a.target_type='edition' and a.status='pending' and e.report_id=? and st.assignee in ({q})''',
+                    rid, *who, rid, *who))
 
 
 def _section(cx, u, sid):
@@ -226,6 +231,10 @@ def delete_report(rid: int, u=Depends(current_user)):
         sids = f'select s.id from section s join chapter c on c.id=s.chapter_id where c.report_id={int(rid)}'
         cx.execute(f"delete from approval_step where approval_id in (select id from approval where target_type='section' and target_id in ({sids}))")
         cx.execute(f"delete from approval where target_type='section' and target_id in ({sids})")
+        eids = f'select id from edition where report_id={int(rid)}'
+        cx.execute(f"delete from approval_step where approval_id in (select id from approval where target_type='edition' and target_id in ({eids}))")
+        cx.execute(f"delete from approval where target_type='edition' and target_id in ({eids})")
+        cx.execute('delete from edition where report_id=?', (rid,))
         cx.execute('delete from report where id=?', (rid,))
         log(cx, u['account'], 'report_delete', 'report', rid, {'title': rep['title']})
     return {'ok': True}
@@ -368,23 +377,28 @@ def version_diff(sid: int, a: int, b: int, u=Depends(current_user)):
         cx.close()
 
 
+def build_report(cx, rep, vers=None, draft_by=None):
+    """產生整本 Word。vers＝{節 id: 版本}（整本核定用各節的核可版）；沒給就用各節目前版本。"""
+    tpl = row(cx, 'select docx_path from template where id=?', rep['template_id'])
+    chs = rows(cx, 'select id, title from chapter where report_id=? order by seq', rep['id'])
+    for c in chs:
+        c['sections'] = rows(cx, 'select id, title, kind, current_ver from section where chapter_id=? order by seq', c['id'])
+        for s in c['sections']:
+            v = row(cx, 'select content, file_sha256 from section_version where section_id=? and ver=?',
+                    s['id'], (vers or {}).get(s['id'], s['current_ver']))
+            s['content'] = jl(v['content'])
+            s['file'] = v['file_sha256'] and attachment_path(v['file_sha256'])
+    images = {x['sha256']: attachment_path(x['sha256']) for x in rows(cx, '''select distinct sa.sha256 from section_attachment sa
+              join section s on s.id=sa.section_id join chapter c on c.id=s.chapter_id where c.report_id=? and sa.kind='image' ''', rep['id'])}
+    return build(tpl['docx_path'], rep, chs, draft_by=draft_by, images=images)
+
+
 @r.get('/reports/{rid}/export.docx')
 def export(rid: int, request: Request, u=Depends(current_user)):
     with tx() as cx:
         rep = _report(cx, u, rid)
         need(can(u, 'report.export', rep), '只有這份報告的專案經理可以匯出')
-        tpl = row(cx, 'select docx_path from template where id=?', rep['template_id'])
-        chs = rows(cx, 'select id, title from chapter where report_id=? order by seq', rid)
-        for c in chs:
-            c['sections'] = rows(cx, '''select s.title, s.kind, v.content, v.file_sha256 from section s join section_version v
-                                        on v.section_id=s.id and v.ver=s.current_ver where s.chapter_id=? order by s.seq''', c['id'])
-            for s in c['sections']:
-                s['content'] = jl(s['content'])
-                sha = s.pop('file_sha256')
-                s['file'] = sha and attachment_path(sha)
-        images = {x['sha256']: attachment_path(x['sha256']) for x in rows(cx, '''select distinct sa.sha256 from section_attachment sa
-                  join section s on s.id=sa.section_id join chapter c on c.id=s.chapter_id where c.report_id=? and sa.kind='image' ''', rid)}
         log(cx, u['account'], 'report_export', 'report', rid, {'mode': 'draft'}, request.client and request.client.host)
-    data = build(tpl['docx_path'], rep, chs, draft_by=u['name'], images=images)
+        data = build_report(cx, rep, draft_by=u['name'])
     return Response(data, media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
                     headers={'Content-Disposition': f"attachment; filename*=UTF-8''report-{rid}-draft.docx"})
